@@ -1,0 +1,22 @@
+# macOS metadata
+.DS_Store
+._*
+.AppleDouble
+.LSOverride
+
+# Xcode user settings
+xcuserdata/
+*.xcuserstate
+*.xccheckout
+*.xcscmblueprint
+
+# Xcode and SwiftPM build output
+DerivedData/
+build/
+.build/
+
+# Archives, test results, and debug symbols
+*.xcarchive/
+*.xcresult/
+*.dSYM/
+*.dSYM.zip
