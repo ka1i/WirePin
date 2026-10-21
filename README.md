@@ -16,6 +16,20 @@
 
 使用 Xcode 27.2 打开 `WirePin.xcodeproj`，选择 `WirePin` scheme 和 `My Mac`。按 `⌘R` 构建并运行，按 `⌘U` 运行测试。应用的最低部署版本为 macOS 27.2。
 
+也可在仓库根目录按需运行：
+
+```sh
+scripts/build.sh Debug
+scripts/build.sh Release
+scripts/build.sh Debug build-for-testing  # 仅编译测试，不执行
+```
+
+如需在本机使用 ad-hoc 签名：
+
+```sh
+scripts/build.sh Debug build CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=
+```
+
 ## 连接与使用
 
 首次连接隧道前，通过 Homebrew 安装运行工具：
