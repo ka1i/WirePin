@@ -20,6 +20,7 @@ final class WorkspaceWindowPlacement: NSObject {
         let notifications = NotificationCenter.default
         notifications.removeObserver(self)
         self.window = window
+        notifications.addObserver(self, selector: #selector(didBecomeKey(_:)), name: NSWindow.didBecomeKeyNotification, object: window)
         notifications.addObserver(self, selector: #selector(willEnterFullScreen(_:)), name: NSWindow.willEnterFullScreenNotification, object: window)
         notifications.addObserver(self, selector: #selector(willClose(_:)), name: NSWindow.willCloseNotification, object: window)
         notifications.addObserver(self, selector: #selector(willTerminate(_:)), name: NSApplication.willTerminateNotification, object: NSApp)
@@ -29,12 +30,21 @@ final class WorkspaceWindowPlacement: NSObject {
             let primary = NSScreen.main ?? window.screen
             let screens = [primary].compactMap { $0 } + NSScreen.screens.filter { $0 !== primary }
             window.setFrame(WorkspaceWindowMetrics.restoredFrame(saved, visibleFrames: screens.map(\.visibleFrame)), display: false)
+            if !AppLifecycle.isTestHost {
+                NSApp.setActivationPolicy(.regular)
+                NSApp.activate()
+                window.makeKeyAndOrderFront(nil)
+            }
         }
     }
 
     private func saveNormalFrame() {
         guard let window, !window.styleMask.contains(.fullScreen) else { return }
         defaults.set(NSStringFromRect(window.frame), forKey: frameKey)
+    }
+
+    @objc private func didBecomeKey(_ notification: Notification) {
+        window = notification.object as? NSWindow
     }
 
     @objc private func willEnterFullScreen(_ notification: Notification) {
@@ -48,5 +58,6 @@ final class WorkspaceWindowPlacement: NSObject {
     @objc private func willClose(_ notification: Notification) {
         saveNormalFrame()
         window = nil
+        if !AppLifecycle.isTestHost { NSApp.setActivationPolicy(.accessory) }
     }
 }

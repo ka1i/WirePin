@@ -16,6 +16,7 @@
       "path": "Config",
       "children": [
         { "path": "Versions.xcconfig" },
+        { "path": "WirePin-Info.plist" },
       ],
     },
     { "kind": "folder", "path": "WirePin", "target-membership": [ "WirePin" ] },
@@ -54,12 +55,14 @@
         "ENABLE_HARDENED_RUNTIME[config=Release]": "YES",
         "ENABLE_PREVIEWS": "YES",
         "GENERATE_INFOPLIST_FILE": "YES",
+        "INFOPLIST_FILE": "Config/WirePin-Info.plist",
+        "INFOPLIST_KEY_LSUIElement": "YES",
         "INFOPLIST_KEY_NSHumanReadableCopyright": "Copyright (c) 2026 WirePin contributors",
         "LD_RUNPATH_SEARCH_PATHS": [
           "$(inherited)",
           "@executable_path/../Frameworks",
         ],
-        "PRODUCT_BUNDLE_IDENTIFIER": "com.ixayda.WirePin",
+        "PRODUCT_BUNDLE_IDENTIFIER": "com.ixayda.WirePin$(WIREPIN_BUNDLE_ID_SUFFIX)",
         "PRODUCT_NAME": "$(TARGET_NAME)",
         "REGISTER_APP_GROUPS": "YES",
         "STRING_CATALOG_GENERATE_SYMBOLS": "YES",

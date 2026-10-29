@@ -1,10 +1,78 @@
 import AppKit
+import CoreGraphics
 import XCTest
 
 final class WirePinUITests: XCTestCase {
     private static let uiTimeoutSeconds: TimeInterval = 5
     override func setUpWithError() throws {
         continueAfterFailure = false
+    }
+
+    @MainActor
+    func testEscapeDismissesOnlyTheMenu() throws {
+        let app = try menuApplication()
+        app.launch()
+        defer { app.terminate() }
+        let workspace = app.windows["workspace"]
+        let status = app.menuBars.statusItems["menu.status"]
+        XCTAssertTrue(workspace.waitForExistence(timeout: Self.uiTimeoutSeconds))
+        app.activate()
+        workspace.click()
+        XCTAssertTrue(status.waitForExistence(timeout: Self.uiTimeoutSeconds))
+        status.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        let quit = app.buttons["menu.quit"]
+        XCTAssertTrue(quit.waitForExistence(timeout: Self.uiTimeoutSeconds))
+        quit.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(quit.waitForNonExistence(timeout: Self.uiTimeoutSeconds))
+        XCTAssertTrue(workspace.exists)
+        XCTAssertTrue(status.exists)
+    }
+
+    @MainActor
+    func testMenuReopensOneWorkspaceAndQuits() async throws {
+        let app = try menuApplication()
+        app.launch()
+        defer { app.terminate() }
+        let workspace = app.windows["workspace"]
+        XCTAssertTrue(workspace.waitForExistence(timeout: Self.uiTimeoutSeconds))
+        let status = app.menuBars.statusItems["menu.status"]
+        XCTAssertTrue(status.waitForExistence(timeout: Self.uiTimeoutSeconds))
+
+        let resized = try enlarge(workspace)
+        let process = try XCTUnwrap(NSWorkspace.shared.frontmostApplication)
+        XCTAssertEqual(process.bundleURL?.lastPathComponent, "WirePin.app")
+        XCTAssertEqual(process.activationPolicy, .regular)
+        for state in ["open", "minimized", "closed"] {
+            app.buttons["打开设置"].click()
+            var minimizedWindow: CGWindowID?
+            if state == "closed" {
+                workspace.buttons[XCUIIdentifierCloseWindow].click()
+                try await waitFor(stage: "关窗后隐藏 Dock，保留菜单栏") {
+                    !workspace.exists && status.exists && process.activationPolicy == .accessory
+                }
+            } else if state == "minimized" {
+                let window = try visibleWorkspaceID(frame: workspace.frame)
+                minimizedWindow = window
+                workspace.buttons[XCUIIdentifierMinimizeWindow].click()
+                try await waitFor(stage: "最小化后原窗口已离开屏幕") { self.isOnScreen(window) == false }
+                XCTAssertEqual(process.activationPolicy, .regular)
+            }
+            status.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+            let open = app.buttons["menu.openWorkspace"]
+            XCTAssertTrue(open.waitForExistence(timeout: Self.uiTimeoutSeconds))
+            open.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+            try await waitFor(stage: "菜单显示唯一工作区并恢复 Dock") {
+                workspace.isHittable && app.windows.count == 1 && process.activationPolicy == .regular
+            }
+            if let minimizedWindow {
+                XCTAssertEqual(isOnScreen(minimizedWindow), true, "菜单应还原原窗口，而不是创建新窗口")
+            }
+            XCTAssertEqual(workspace.title, "隧舟 WirePin「接口」")
+            XCTAssertEqual(workspace.frame, resized)
+        }
+        status.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        app.buttons["menu.quit"].click()
+        XCTAssertTrue(app.wait(for: .notRunning, timeout: Self.uiTimeoutSeconds))
     }
 
     @MainActor
@@ -26,20 +94,19 @@ final class WirePinUITests: XCTestCase {
             XCTAssertEqual(window.frame.midY, expected.midY, accuracy: 1)
         }
         XCTAssertFalse(app.buttons["连接"].exists)
-        XCTAssertFalse(app.buttons["安装后台助手"].exists)
 
         XCTAssertFalse(app.descendants(matching: .any)["workspace.navigation.overview"].firstMatch.exists)
         let heading = app.staticTexts["接口信息尚未就绪"]
         XCTAssertEqual(heading.frame.midY, window.frame.midY, accuracy: 90)
         app.typeKey("n", modifierFlags: .command)
         XCTAssertEqual(app.windows.count, 1)
-        app.buttons["打开设置…"].click()
-        try await waitFor(stage: "通过空状态操作打开设置") { app.staticTexts["可信后台助手状态尚未确认"].exists }
+        app.buttons["打开设置"].click()
+        try await waitFor(stage: "通过空状态操作打开设置") { app.staticTexts["尚无可用设置"].exists }
         XCTAssertEqual(window.title, "隧舟 WirePin「设置」")
 
         for (page, heading, title) in [
             ("logs", "日志尚不可用", "日志"),
-            ("service", "可信后台助手状态尚未确认", "设置"),
+            ("service", "尚无可用设置", "设置"),
             ("about", "关于页面暂未实现", "关于")
         ] {
             let item = app.descendants(matching: .any)["workspace.navigation.\(page)"].firstMatch
@@ -57,14 +124,15 @@ final class WirePinUITests: XCTestCase {
         defer { app.terminate() }
 
         let logs = app.descendants(matching: .any)["workspace.navigation.logs"].firstMatch
+        app.windows["workspace"].click()
         try await waitFor(stage: "显示日志导航") { logs.isHittable }
         logs.click()
         app.typeKey(XCUIKeyboardKey.downArrow.rawValue, modifierFlags: [])
-        try await waitFor(stage: "方向键切换设置") { app.staticTexts["可信后台助手状态尚未确认"].exists }
+        try await waitFor(stage: "方向键切换设置") { app.staticTexts["尚无可用设置"].exists }
 
         app.typeKey("s", modifierFlags: [.control, .command])
         try await waitFor(stage: "快捷键收起侧栏") { !logs.isHittable }
-        XCTAssertTrue(app.staticTexts["可信后台助手状态尚未确认"].exists)
+        XCTAssertTrue(app.staticTexts["尚无可用设置"].exists)
         app.typeKey("s", modifierFlags: [.control, .command])
         try await waitFor(stage: "快捷键展开侧栏") { logs.isHittable }
         logs.click()
@@ -79,6 +147,7 @@ final class WirePinUITests: XCTestCase {
 
         let window = app.windows.firstMatch
         let logs = app.descendants(matching: .any)["workspace.navigation.logs"].firstMatch
+        window.click()
         try await waitFor(stage: "工具栏测试显示侧栏") { logs.isHittable }
         try shrinkToMinimum(window)
         let initialFrame = window.frame
@@ -89,7 +158,7 @@ final class WirePinUITests: XCTestCase {
 
         for (page, heading, title) in [
             ("logs", "日志尚不可用", "日志"),
-            ("service", "可信后台助手状态尚未确认", "设置"),
+            ("service", "尚无可用设置", "设置"),
             ("about", "关于页面暂未实现", "关于")
         ] {
             app.descendants(matching: .any)["workspace.navigation.\(page)"].firstMatch.click()
@@ -122,6 +191,57 @@ final class WirePinUITests: XCTestCase {
     }
 
     @MainActor
+    func testSystemReopenRestoresOneWorkspaceAndDock() async throws {
+        let app = workspaceApplication()
+        app.launch()
+        defer { app.terminate() }
+        let workspace = app.windows["workspace"]
+        XCTAssertTrue(workspace.waitForExistence(timeout: Self.uiTimeoutSeconds))
+        workspace.click()
+        let process = try XCTUnwrap(NSWorkspace.shared.frontmostApplication)
+        let url = try XCTUnwrap(process.bundleURL)
+        XCTAssertEqual(url.lastPathComponent, "WirePin.app")
+        let id = try visibleWorkspaceID(frame: workspace.frame)
+        workspace.buttons[XCUIIdentifierMinimizeWindow].click()
+        try await waitFor(stage: "系统重开前工作区已最小化") { self.isOnScreen(id) == false }
+        let reopened = try await NSWorkspace.shared.openApplication(at: url, configuration: .init())
+        XCTAssertEqual(reopened.processIdentifier, process.processIdentifier)
+        try await waitFor(stage: "系统还原原工作区") {
+            self.isOnScreen(id) == true && workspace.isHittable && app.windows.count == 1 && process.activationPolicy == .regular
+        }
+        workspace.buttons[XCUIIdentifierCloseWindow].click()
+        try await waitFor(stage: "系统重开前工作区已关闭") {
+            !workspace.exists && process.activationPolicy == .accessory
+        }
+        let reopenedAfterClose = try await NSWorkspace.shared.openApplication(at: url, configuration: .init())
+        XCTAssertEqual(reopenedAfterClose.processIdentifier, process.processIdentifier)
+        try await waitFor(stage: "系统重开工作区并恢复 Dock") {
+            workspace.isHittable && app.windows.count == 1 && process.activationPolicy == .regular
+        }
+    }
+
+    @MainActor
+    func testResizingReopenedWorkspacePersistsAcrossRelaunch() async throws {
+        let app = workspaceApplication()
+        app.launch()
+        defer { app.terminate() }
+        let workspace = app.windows["workspace"]
+        XCTAssertTrue(workspace.waitForExistence(timeout: Self.uiTimeoutSeconds))
+        try shrinkToMinimum(workspace)
+        workspace.buttons[XCUIIdentifierCloseWindow].click()
+        XCTAssertTrue(workspace.waitForNonExistence(timeout: Self.uiTimeoutSeconds))
+        app.menuBars.statusItems["menu.status"].click()
+        app.buttons["menu.openWorkspace"].click()
+        try await waitFor(stage: "重开工作区后可调整大小") { workspace.isHittable }
+        let resized = try enlarge(workspace)
+        app.typeKey("q", modifierFlags: .command)
+        XCTAssertTrue(app.wait(for: .notRunning, timeout: Self.uiTimeoutSeconds))
+        app.launchEnvironment["WIREPIN_UI_TEST_PREFERENCES"] = "restore"
+        app.launch()
+        try await waitFor(stage: "重启保留重开后调整的位置和尺寸") { workspace.exists && workspace.frame == resized }
+    }
+
+    @MainActor
     func testRelaunchPreservesEnlargedFrame() async throws {
         try await verifyRelaunchPreservesFrame(quitFromFullScreen: false)
     }
@@ -142,6 +262,7 @@ final class WirePinUITests: XCTestCase {
         let enlarged = try enlarge(window)
         if quitFromFullScreen {
             let visible = try visibleFrame(containing: enlarged)
+            window.click()
             let fullScreen = window.buttons[XCUIIdentifierFullScreenWindow]
             XCTAssertTrue(fullScreen.exists, window.debugDescription)
             fullScreen.click()
@@ -162,6 +283,18 @@ final class WirePinUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-ApplePersistenceIgnoreState", "YES"]
         app.launchEnvironment["WIREPIN_UI_TEST_PREFERENCES"] = "fresh"
+        return app
+    }
+
+    @MainActor
+    private func menuApplication() throws -> XCUIApplication {
+        let app = workspaceApplication()
+        let screen = try XCTUnwrap(NSScreen.screens.first).visibleFrame
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: "com.ixayda.WirePin.workspace-ui-tests"))
+        // Keep the window beside the status item: XCUITest cannot reliably target extras on another display.
+        let frame = NSRect(x: screen.midX - 512, y: screen.midY - 300, width: 1_024, height: 600)
+        preferences.set(NSStringFromRect(frame), forKey: "workspace.windowFrame")
+        app.launchEnvironment["WIREPIN_UI_TEST_PREFERENCES"] = "restore"
         return app
     }
 
@@ -237,10 +370,10 @@ final class WirePinUITests: XCTestCase {
             app.launch()
             defer { app.terminate() }
 
-            try await waitFor(stage: "接口空状态") { app.buttons["打开设置…"].isHittable }
+            try await waitFor(stage: "接口空状态") { app.buttons["打开设置"].isHittable }
             for (page, heading) in [
                 ("logs", "日志尚不可用"),
-                ("service", "可信后台助手状态尚未确认"),
+                ("service", "尚无可用设置"),
                 ("about", "关于页面暂未实现")
             ] {
                 let item = app.descendants(matching: .any)["workspace.navigation.\(page)"].firstMatch
@@ -254,6 +387,25 @@ final class WirePinUITests: XCTestCase {
                 add(attachment)
             }
         }
+    }
+
+    @MainActor
+    private func visibleWorkspaceID(frame: CGRect) throws -> CGWindowID {
+        let frontmost = try XCTUnwrap(NSWorkspace.shared.frontmostApplication)
+        let windows = try XCTUnwrap(CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]])
+        let matches = windows.filter { window in
+            guard window[kCGWindowOwnerPID as String] as? pid_t == frontmost.processIdentifier,
+                  window[kCGWindowLayer as String] as? Int == 0,
+                  let bounds = window[kCGWindowBounds as String] as? NSDictionary else { return false }
+            return CGRect(dictionaryRepresentation: bounds) == frame
+        }
+        XCTAssertEqual(matches.count, 1)
+        return try XCTUnwrap(matches.first?[kCGWindowNumber as String] as? CGWindowID)
+    }
+
+    private func isOnScreen(_ window: CGWindowID) -> Bool? {
+        guard let entries = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] else { return nil }
+        return entries.contains { $0[kCGWindowNumber as String] as? CGWindowID == window }
     }
 
     @MainActor

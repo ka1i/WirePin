@@ -57,17 +57,13 @@ struct WorkspaceView: View {
         case nil:
             ContentUnavailableView {
                 Label("接口信息尚未就绪", systemImage: "network")
-            } description: {
-                Text("后台助手尚未接入，暂时无法读取接口信息。")
             } actions: {
-                Button("打开设置…") { selection = .service }
+                Button("打开设置") { selection = .service }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
         case .service:
             PageScrollView {
-                Text("可信后台助手状态尚未确认").font(.headline)
-                Text("可信后台助手负责管理 WireGuard 接口与网络配置。")
-                    .foregroundStyle(.secondary)
+                Text("尚无可用设置").font(.headline)
             }
         case .logs:
             PageScrollView {
