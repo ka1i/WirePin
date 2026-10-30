@@ -11,6 +11,8 @@
     ],
   },
   "files": [
+    { "path": "<PRODUCTS>/GitRevision.txt", "target-membership": [ "WirePin/resources" ] },
+    { "path": "LICENSE", "target-membership": [ "WirePin/resources" ] },
     {
       "kind": "group",
       "path": "Config",

@@ -70,9 +70,7 @@ struct WorkspaceView: View {
                 Text("日志尚不可用").font(.headline)
             }
         case .about:
-            PageScrollView {
-                Text("关于页面暂未实现").font(.headline)
-            }
+            AboutView()
         }
     }
 }

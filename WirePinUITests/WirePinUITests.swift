@@ -76,6 +76,29 @@ final class WirePinUITests: XCTestCase {
     }
 
     @MainActor
+    func testAboutCommandOpensLicenseInWorkspace() async throws {
+        let app = workspaceApplication()
+        app.launch()
+        defer { app.terminate() }
+        let window = app.windows["workspace"]
+        XCTAssertTrue(window.waitForExistence(timeout: Self.uiTimeoutSeconds))
+        window.click()
+        app.menuBars.menuBarItems["WirePin"].click()
+        app.menuItems["关于隧舟 WirePin"].click()
+        let license = window.buttons["WirePin · AGPLv3 许可证"]
+        XCTAssertTrue(license.waitForExistence(timeout: Self.uiTimeoutSeconds))
+        XCTAssertEqual(app.windows.count, 1)
+        XCTAssertEqual(window.title, "隧舟 WirePin「关于」")
+        license.click()
+        let sheet = window.sheets.firstMatch
+        let document = sheet.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "GNU AFFERO GENERAL PUBLIC LICENSE", "GNU AFFERO GENERAL PUBLIC LICENSE")).firstMatch
+        XCTAssertTrue(document.waitForExistence(timeout: Self.uiTimeoutSeconds))
+        sheet.buttons["关闭"].click()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: Self.uiTimeoutSeconds))
+        XCTAssertTrue(license.isHittable)
+    }
+
+    @MainActor
     func testWorkspaceNavigation() async throws {
         let app = workspaceApplication()
         app.launch()
@@ -107,7 +130,7 @@ final class WirePinUITests: XCTestCase {
         for (page, heading, title) in [
             ("logs", "日志尚不可用", "日志"),
             ("service", "尚无可用设置", "设置"),
-            ("about", "关于页面暂未实现", "关于")
+            ("about", "workspace.about.description", "关于")
         ] {
             let item = app.descendants(matching: .any)["workspace.navigation.\(page)"].firstMatch
             try await waitFor(stage: "查找 \(page) 导航项") { item.exists }
@@ -159,7 +182,7 @@ final class WirePinUITests: XCTestCase {
         for (page, heading, title) in [
             ("logs", "日志尚不可用", "日志"),
             ("service", "尚无可用设置", "设置"),
-            ("about", "关于页面暂未实现", "关于")
+            ("about", "workspace.about.description", "关于")
         ] {
             app.descendants(matching: .any)["workspace.navigation.\(page)"].firstMatch.click()
             try await waitFor(stage: "工具栏测试显示 \(page)") { app.staticTexts[heading].isHittable }
@@ -187,7 +210,7 @@ final class WirePinUITests: XCTestCase {
         try await waitFor(stage: "缩到最小窗口后展开侧栏") { logs.isHittable }
         XCTAssertEqual(window.frame.width, 1_024, accuracy: 1)
         XCTAssertEqual(window.frame.height, 600, accuracy: 1)
-        XCTAssertTrue(app.staticTexts["关于页面暂未实现"].isHittable)
+        XCTAssertTrue(app.staticTexts["workspace.about.description"].isHittable)
     }
 
     @MainActor
@@ -374,7 +397,7 @@ final class WirePinUITests: XCTestCase {
             for (page, heading) in [
                 ("logs", "日志尚不可用"),
                 ("service", "尚无可用设置"),
-                ("about", "关于页面暂未实现")
+                ("about", "workspace.about.description")
             ] {
                 let item = app.descendants(matching: .any)["workspace.navigation.\(page)"].firstMatch
                 try await waitFor(stage: "\(name) 外观查找 \(page) 导航项") { item.exists }
