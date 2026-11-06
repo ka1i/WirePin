@@ -3,6 +3,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @State private var tools = HomebrewToolsModel()
+    @State private var helper = HelperModel()
     @Environment(\.scenePhase) private var scenePhase
     @State private var loginItem = LoginItemSettings()
     @AppStorage(MenuAppearancePreference.focusRingKey) private var showsKeyboardFocusRing = false
@@ -27,12 +28,12 @@ struct SettingsView: View {
                             isOn: $showsKeyboardFocusRing, identifier: "settings.menuFocusRing")
                 }
                 SectionCard(title: "配置") {
-                    SettingsControlRow(title: "WireGuard 配置", detail: "导入需要可信后端助手；当前版本尚未接入，无法写入 /etc/wireguard。") {
+                    SettingsControlRow(title: "WireGuard 配置", detail: "配置导入尚未接入助手，暂时无法写入 /etc/wireguard。") {
                         Button("导入配置…") {}.disabled(true)
                     }
                 }
-                EnvironmentSettingsSection(tools: tools)
-                AdvancedSettingsSection()
+                EnvironmentSettingsSection(tools: tools, helper: helper.health)
+                AdvancedSettingsSection(installation: helper)
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .topLeading)

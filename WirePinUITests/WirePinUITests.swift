@@ -9,6 +9,37 @@ final class WirePinUITests: XCTestCase {
     }
 
     @MainActor
+    func testMenuWarningKeepsCompactWidthInBothAppearances() throws {
+        let device = XCUIDevice.shared
+        let original = device.appearance
+        defer { device.appearance = original }
+        for (appearance, name) in [(XCUIDevice.Appearance.light, "light"), (.dark, "dark")] {
+            device.appearance = appearance
+            let app = try menuApplication()
+            app.launch()
+            defer { app.terminate() }
+            let workspace = app.windows["workspace"]
+            XCTAssertTrue(workspace.waitForExistence(timeout: Self.uiTimeoutSeconds))
+            app.activate()
+            workspace.click()
+            let status = app.menuBars.statusItems["menu.status"]
+            XCTAssertTrue(status.waitForExistence(timeout: Self.uiTimeoutSeconds))
+            status.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+            let warning = app.descendants(matching: .any)["menu.warning"].firstMatch
+            XCTAssertTrue(warning.waitForExistence(timeout: Self.uiTimeoutSeconds))
+            let panel = app.descendants(matching: .any)["menu.panel"].firstMatch
+            XCTAssertEqual(panel.frame.width, 216, accuracy: 1)
+            let screenshot = panel.screenshot()
+            let attachment = XCTAttachment(screenshot: screenshot)
+            attachment.name = "menu-live-\(name)-warning"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            app.buttons["menu.quit"].typeKey(.escape, modifierFlags: [])
+            XCTAssertTrue(panel.waitForNonExistence(timeout: Self.uiTimeoutSeconds))
+        }
+    }
+
+    @MainActor
     func testEscapeDismissesOnlyTheMenu() throws {
         let app = try menuApplication()
         app.launch()
@@ -147,12 +178,20 @@ final class WirePinUITests: XCTestCase {
             let text = status.value as? String ?? status.label
             return !text.isEmpty && !text.contains("正在检测") && !text.contains("尚未检测")
         }
-        app.buttons["重新检测"].click()
+        app.buttons["settings.tools.refresh"].click()
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: finished, object: nil)], timeout: Self.uiTimeoutSeconds), .completed)
         let attachment = XCTAttachment(string: status.value as? String ?? status.label)
         attachment.name = "WireGuard tools observation"
         attachment.lifetime = .keepAlways
         add(attachment)
+        let helperStatus = app.staticTexts["settings.helper.status"]
+        XCTAssertTrue(helperStatus.waitForExistence(timeout: Self.uiTimeoutSeconds))
+        let helperUnavailable = NSPredicate { _, _ in
+            let text = helperStatus.value as? String ?? helperStatus.label
+            return text.contains("无法连接助手")
+        }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: helperUnavailable, object: nil)], timeout: Self.uiTimeoutSeconds), .completed)
+        XCTAssertTrue(app.buttons["settings.helper.refresh"].isEnabled)
     }
 
     @MainActor
@@ -162,18 +201,22 @@ final class WirePinUITests: XCTestCase {
         defer { app.terminate() }
         app.buttons["打开设置"].click()
         let scroll = app.scrollViews.containing(.staticText, identifier: "运行环境").firstMatch
-        let disclosure = scroll.disclosureTriangles["settings.troubleshooting"]
+        let disclosure = scroll.disclosureTriangles.matching(NSPredicate(format: "label BEGINSWITH %@", "故障排除")).firstMatch
         XCTAssertTrue(disclosure.waitForExistence(timeout: Self.uiTimeoutSeconds), scroll.debugDescription)
         let diagnose = app.buttons["运行诊断"]
         XCTAssertFalse(diagnose.isHittable)
         scroll.scroll(byDeltaX: 0, deltaY: -600)
         disclosure.click()
         XCTAssertTrue(diagnose.waitForExistence(timeout: Self.uiTimeoutSeconds), scroll.debugDescription)
-        for title in ["运行诊断", "安装助手", "重启助手…", "卸载助手…"] {
+        for title in ["运行诊断", "重启助手…", "卸载助手…"] {
             let button = app.buttons[title]
             XCTAssertTrue(button.exists, title)
             XCTAssertFalse(button.isEnabled, title)
         }
+        let install = app.buttons["settings.helper.install"]
+        XCTAssertTrue(install.exists, scroll.debugDescription)
+        XCTAssertTrue(install.isEnabled)
+        XCTAssertTrue(app.staticTexts["settings.helper.installStatus"].exists)
     }
 
     @MainActor
@@ -382,7 +425,7 @@ final class WirePinUITests: XCTestCase {
     @MainActor
     private func workspaceApplication() -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-ApplePersistenceIgnoreState", "YES"]
+        app.launchArguments = ["-ApplePersistenceIgnoreState", "YES", "-com.ixayda.wirepin.helper-setup-presented", "YES"]
         app.launchEnvironment["WIREPIN_UI_TEST_PREFERENCES"] = "fresh"
         return app
     }

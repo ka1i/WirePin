@@ -3,7 +3,7 @@
    <BuildAction parallelizeBuildables="YES" buildImplicitDependencies="YES">
       <PreActions>
          <ExecutionAction ActionType="Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction">
-            <ActionContent title="Record source revision" scriptText="/bin/bash &quot;$SRCROOT/scripts/record-source-revision.sh&quot; &quot;$SRCROOT&quot; &quot;$BUILT_PRODUCTS_DIR/GitRevision.txt&quot;">
+            <ActionContent title="Record source revision" scriptText="/bin/bash &quot;$SRCROOT/scripts/record-source-revision.sh&quot; &quot;$SRCROOT&quot; &quot;$BUILT_PRODUCTS_DIR/GitRevision.txt&quot; &quot;$BUILT_PRODUCTS_DIR/FullGitRevision.txt&quot;">
                <EnvironmentBuildable>
                   <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="D3E18BCD30BC671300EF3D4A" BuildableName="WirePin.app" BlueprintName="WirePin" ReferencedContainer="container:WirePin.xcodeproj"/>
                </EnvironmentBuildable>

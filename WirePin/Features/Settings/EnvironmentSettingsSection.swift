@@ -2,25 +2,41 @@ import SwiftUI
 
 struct EnvironmentSettingsSection: View {
     let tools: HomebrewToolsModel
+    let helper: HelperHealthModel
     @State private var refreshID = UUID()
     @State private var copyFeedback: StatusMessage?
 
     var body: some View {
         SectionCard(title: "运行环境") {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 10) {
-                    Image(systemName: "info.circle").foregroundStyle(.secondary)
-                        .frame(width: 18, height: 20).accessibilityHidden(true)
-                    HStack(alignment: .firstTextBaseline, spacing: 7) {
-                        Text("可信后端助手")
-                        Text("未接入").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            HStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 10) {
+                        Image(systemName: helperStatus == .responding ? "checkmark.circle.fill" : "info.circle")
+                            .foregroundStyle(helperStatus.tone.color)
+                            .frame(width: 18, height: 20).accessibilityHidden(true)
+                        HStack(alignment: .firstTextBaseline, spacing: 7) {
+                            Text("可信后端助手")
+                            Text(helperStatus.label).font(.caption.weight(.semibold)).foregroundStyle(helperStatus.tone.color)
+                        }
                     }
+                    Text(helper.description)
+                        .font(.caption).foregroundStyle(.secondary).padding(.leading, 28)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("settings.helper.status")
                 }
-                Text("当前版本未连接助手，无法确认本机的安装或运行状态。")
-                    .font(.caption).foregroundStyle(.secondary).padding(.leading, 28)
+                .accessibilityElement(children: .contain)
+                Spacer(minLength: 16)
+                Button(helper.showsCheckProgress ? "正在检测…" : "重新检测") {
+                    Task { await helper.recheck() }
+                }
+                .buttonStyle(.bordered).disabled(helper.showsCheckProgress)
+                .controlSize(.large)
+                .buttonBorderShape(.roundedRectangle(radius: 6))
+                .fixedSize()
+                .accessibilityIdentifier("settings.helper.refresh")
             }
             .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
-            .accessibilityElement(children: .combine)
+            .accessibilityElement(children: .contain)
             Divider()
             HStack(spacing: 16) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -43,6 +59,7 @@ struct EnvironmentSettingsSection: View {
                     .controlSize(.large)
                     .buttonBorderShape(.roundedRectangle(radius: 6))
                     .fixedSize()
+                    .accessibilityIdentifier("settings.tools.refresh")
             }.frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
             if tools.needsInstallationGuidance {
                 Divider()
@@ -63,7 +80,10 @@ struct EnvironmentSettingsSection: View {
             }
         }
         .task(id: refreshID) { copyFeedback = nil; await tools.refresh() }
+        .task { await helper.refresh() }
     }
+
+    private var helperStatus: HelperServiceStatus { helper.serviceStatus }
 
     private var indicator: (title: String, icon: String, color: Color) {
         switch tools.state {

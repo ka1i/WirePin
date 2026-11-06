@@ -1,4 +1,5 @@
 import SwiftUI
+import WirePinCore
 
 enum StatusTone: Equatable {
     case neutral, information, success, warning, error

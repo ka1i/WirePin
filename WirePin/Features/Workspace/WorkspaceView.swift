@@ -1,9 +1,12 @@
 import SwiftUI
+import WirePinCore
 
 struct WorkspaceView: View {
     @Binding var selection: WorkspaceSelection?
     var onWindowAttached: @MainActor (NSWindow) -> Void = { _ in }
     @State private var windowChromeHeight: CGFloat?
+    @State private var showsHelperSetup = false
+    @State private var helper = HelperModel()
 
     var body: some View {
         GeometryReader { _ in
@@ -22,6 +25,19 @@ struct WorkspaceView: View {
             minWidth: WorkspaceWindowMetrics.minimumFrameWidth,
             minHeight: windowChromeHeight.map { max(0, WorkspaceWindowMetrics.minimumFrameHeight - $0) } ?? 0
         )
+        .task {
+            if !AppLifecycle.isTestHost,
+               let installation = try? HelperInstallation(appIdentifier: HelperServiceIdentity.appIdentifier) {
+                showsHelperSetup = HelperSetupPolicy.shouldOfferSetup(
+                    helperPresent: FileManager.default.fileExists(atPath: installation.helperPath), defaults: .standard)
+            }
+        }
+        .alert("安装可信后端助手？", isPresented: $showsHelperSetup) {
+            Button("安装") { selection = .service; Task { await helper.install() } }
+            Button("稍后", role: .cancel) { }
+        } message: {
+            Text("管理 WireGuard 接口需要安装可信后端助手，并由 macOS 请求管理员授权。你也可以稍后在设置中安装。")
+        }
         .background(WorkspaceWindowConfiguration(onWindowAttached: onWindowAttached) { height in
             if windowChromeHeight != height { windowChromeHeight = height }
         })

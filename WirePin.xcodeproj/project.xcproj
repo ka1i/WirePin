@@ -10,8 +10,13 @@
       "Base",
     ],
   },
+  "packages": [
+    { "kind": "local", "path": "." },
+  ],
   "files": [
     { "path": "<PRODUCTS>/GitRevision.txt", "target-membership": [ "WirePin/resources" ] },
+    { "path": "<PRODUCTS>/FullGitRevision.txt", "target-membership": [ "WirePin/resources" ] },
+    { "path": "<PRODUCTS>/WirePinExpectedHelperIdentity.swift", "target-membership": [ "WirePin/compile-sources" ] },
     { "path": "LICENSE", "target-membership": [ "WirePin/resources" ] },
     {
       "kind": "group",
@@ -24,6 +29,7 @@
     { "kind": "folder", "path": "WirePin", "target-membership": [ "WirePin" ] },
     { "kind": "folder", "path": "WirePinTests", "target-membership": [ "WirePinTests" ] },
     { "kind": "folder", "path": "WirePinUITests", "target-membership": [ "WirePinUITests" ] },
+    { "kind": "folder", "path": "Helper/WirePinHelper", "target-membership": [ "WirePinHelper" ] },
     {
       "kind": "group",
       "name": "Products",
@@ -31,6 +37,7 @@
         { "path": "<PRODUCTS>/WirePin.app", "id": "D3E18BCE30BC671300EF3D4A", "type": "wrapper.application", "index": false },
         { "path": "<PRODUCTS>/WirePinTests.xctest", "id": "D3E18BDB30BC671400EF3D4A", "type": "wrapper.cfbundle", "index": false },
         { "path": "<PRODUCTS>/WirePinUITests.xctest", "id": "D3E18BE530BC671400EF3D4A", "type": "wrapper.cfbundle", "index": false },
+        { "path": "<PRODUCTS>/com.ixayda.WirePin.helper", "id": "F07E4C4030A4CEE1005E9001", "type": "compiled.mach-o.executable", "index": false },
       ],
     },
   ],
@@ -40,10 +47,30 @@
       "id": "D3E18BCD30BC671300EF3D4A",
       "product": "Products/WirePin.app",
       "product-type": "application",
+      "dependencies": [ "WirePinHelper", { "kind": "package", "product-name": "WirePinCore" } ],
+      "package-product-members": [
+        { "product-name": "WirePinCore", "build-phase": { "build-phase": "frameworks" } },
+      ],
       "build-phases": [
+        {
+          "kind": "script",
+          "name": "Record signed helper identity",
+          "input-paths": [ "$(SRCROOT)/scripts/record-helper-identity.sh", "$(BUILT_PRODUCTS_DIR)/com.ixayda.WirePin.helper" ],
+          "output-paths": [ "$(BUILT_PRODUCTS_DIR)/WirePinExpectedHelperIdentity.swift" ],
+          "shell": "/bin/bash",
+          "script": "/bin/bash \"$SCRIPT_INPUT_FILE_0\" \"$SCRIPT_INPUT_FILE_1\" \"$SCRIPT_OUTPUT_FILE_0\"",
+        },
         "compile-sources",
         "frameworks",
         "resources",
+        {
+          "kind": "script",
+          "name": "Embed helper executable",
+          "input-paths": [ "$(BUILT_PRODUCTS_DIR)/com.ixayda.WirePin.helper" ],
+          "output-paths": [ "$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Library/HelperTools/com.ixayda.WirePin.helper" ],
+          "shell": "/bin/bash",
+          "script": "set -euo pipefail\n/bin/mkdir -p \"$(/usr/bin/dirname \"$SCRIPT_OUTPUT_FILE_0\")\"\n/bin/cp -Xf \"$SCRIPT_INPUT_FILE_0\" \"$SCRIPT_OUTPUT_FILE_0\"",
+        },
       ],
       "build-settings": {
         "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
@@ -51,6 +78,7 @@
         "CODE_SIGN_INJECT_BASE_ENTITLEMENTS[config=Release]": "NO",
         "CODE_SIGN_STYLE": "Automatic",
         "COMBINE_HIDPI_IMAGES": "YES",
+        "EAGER_COMPILATION_ALLOW_SCRIPTS": "NO",
         "ENABLE_APP_SANDBOX": "NO",
         "ENABLE_DEBUG_DYLIB[config=Release]": "NO",
         "ENABLE_HARDENED_RUNTIME[config=Debug]": "NO",
@@ -72,6 +100,33 @@
         "SWIFT_DEFAULT_ACTOR_ISOLATION": "nonisolated",
         "SWIFT_EMIT_LOC_STRINGS": "YES",
         "SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY": "YES",
+      },
+    }, {
+      "name": "WirePinHelper",
+      "id": "F07E4C4030A4CEE1005E9002",
+      "product": "Products/com.ixayda.WirePin.helper",
+      "product-type": "tool",
+      "dependencies": [
+        { "kind": "package", "product-name": "WirePinCore" },
+      ],
+      "package-product-members": [
+        { "product-name": "WirePinCore", "build-phase": { "build-phase": "frameworks" } },
+      ],
+      "build-phases": [ "compile-sources", "frameworks" ],
+      "build-settings": {
+        "CODE_SIGN_INJECT_BASE_ENTITLEMENTS": "NO",
+        "CODE_SIGN_STYLE": "Automatic",
+        "CREATE_INFOPLIST_SECTION_IN_BINARY": "YES",
+        "ENABLE_APP_SANDBOX": "NO",
+        "ENABLE_DEBUG_DYLIB": "NO",
+        "ENABLE_HARDENED_RUNTIME": "YES",
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "OTHER_CODE_SIGN_FLAGS[config=Debug]": "$(inherited) --options runtime",
+        "PRODUCT_BUNDLE_IDENTIFIER": "com.ixayda.WirePin.helper",
+        "PRODUCT_MODULE_NAME": "WirePinHelper",
+        "PRODUCT_NAME": "com.ixayda.WirePin.helper",
+        "SKIP_INSTALL": "YES",
+        "SWIFT_DEFAULT_ACTOR_ISOLATION": "nonisolated",
       },
     }, {
       "name": "WirePinTests",
