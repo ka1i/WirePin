@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct MenuBarPanel: View {
+    @AppStorage(MenuAppearancePreference.focusRingKey) private var showsKeyboardFocusRing = false
     @Binding var selection: WorkspaceSelection?
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismiss) private var dismiss
@@ -17,6 +18,7 @@ struct MenuBarPanel: View {
         .frame(width: 216, alignment: .topLeading)
         .fixedSize(horizontal: false, vertical: true)
         .modifier(MenuGlass())
+        .focusEffectDisabled(!showsKeyboardFocusRing)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("menu.panel")
         .onAppear { NSApp.activate() }

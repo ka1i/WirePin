@@ -62,9 +62,7 @@ struct WorkspaceView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
         case .service:
-            PageScrollView {
-                Text("尚无可用设置").font(.headline)
-            }
+            SettingsView()
         case .logs:
             PageScrollView {
                 Text("日志尚不可用").font(.headline)

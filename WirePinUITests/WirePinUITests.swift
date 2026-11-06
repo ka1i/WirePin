@@ -99,6 +99,84 @@ final class WirePinUITests: XCTestCase {
     }
 
     @MainActor
+    func testGeneralSettingsPersistsMenuFocusRing() throws {
+        let app = workspaceApplication()
+        func openSettings() {
+            app.activate()
+            let entry = app.buttons["打开设置"]
+            XCTAssertTrue(entry.waitForExistence(timeout: Self.uiTimeoutSeconds))
+            entry.click()
+        }
+        app.launch()
+        defer { app.terminate() }
+        openSettings()
+        let login = app.descendants(matching: .any)["settings.launchAtLogin"].firstMatch
+        let focus = app.descendants(matching: .any)["settings.menuFocusRing"].firstMatch
+        XCTAssertTrue(login.waitForExistence(timeout: Self.uiTimeoutSeconds))
+        func switchValue() throws -> Bool {
+            let value = focus.value
+            if let number = value as? NSNumber { return number.boolValue }
+            return try XCTUnwrap((value as? String).flatMap(Int.init)) != 0
+        }
+        let original = try switchValue()
+        focus.click()
+        let changed = try switchValue()
+        XCTAssertNotEqual(changed, original)
+        app.terminate()
+        app.launch()
+        openSettings()
+        XCTAssertEqual(try switchValue(), changed)
+        focus.click()
+        XCTAssertEqual(try switchValue(), original)
+    }
+
+    @MainActor
+    func testSettingsObservesHomebrewWithoutOfferingPartialImport() throws {
+        let app = workspaceApplication()
+        app.launch()
+        defer { app.terminate() }
+        app.buttons["打开设置"].click()
+        XCTAssertTrue(app.staticTexts["运行环境"].waitForExistence(timeout: Self.uiTimeoutSeconds))
+        XCTAssertFalse(app.buttons["检查配置…"].exists)
+        let importButton = app.buttons["导入配置…"]
+        XCTAssertTrue(importButton.exists)
+        XCTAssertFalse(importButton.isEnabled)
+        let status = app.staticTexts["settings.tools.status"]
+        let finished = NSPredicate { _, _ in
+            guard status.exists else { return false }
+            let text = status.value as? String ?? status.label
+            return !text.isEmpty && !text.contains("正在检测") && !text.contains("尚未检测")
+        }
+        app.buttons["重新检测"].click()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: finished, object: nil)], timeout: Self.uiTimeoutSeconds), .completed)
+        let attachment = XCTAttachment(string: status.value as? String ?? status.label)
+        attachment.name = "WireGuard tools observation"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    @MainActor
+    func testUnavailableMaintenanceCanBeInspectedButNotInvoked() {
+        let app = workspaceApplication()
+        app.launch()
+        defer { app.terminate() }
+        app.buttons["打开设置"].click()
+        let scroll = app.scrollViews.containing(.staticText, identifier: "运行环境").firstMatch
+        let disclosure = scroll.disclosureTriangles["settings.troubleshooting"]
+        XCTAssertTrue(disclosure.waitForExistence(timeout: Self.uiTimeoutSeconds), scroll.debugDescription)
+        let diagnose = app.buttons["运行诊断"]
+        XCTAssertFalse(diagnose.isHittable)
+        scroll.scroll(byDeltaX: 0, deltaY: -600)
+        disclosure.click()
+        XCTAssertTrue(diagnose.waitForExistence(timeout: Self.uiTimeoutSeconds), scroll.debugDescription)
+        for title in ["运行诊断", "安装助手", "重启助手…", "卸载助手…"] {
+            let button = app.buttons[title]
+            XCTAssertTrue(button.exists, title)
+            XCTAssertFalse(button.isEnabled, title)
+        }
+    }
+
+    @MainActor
     func testWorkspaceNavigation() async throws {
         let app = workspaceApplication()
         app.launch()
@@ -124,12 +202,12 @@ final class WirePinUITests: XCTestCase {
         app.typeKey("n", modifierFlags: .command)
         XCTAssertEqual(app.windows.count, 1)
         app.buttons["打开设置"].click()
-        try await waitFor(stage: "通过空状态操作打开设置") { app.staticTexts["尚无可用设置"].exists }
+        try await waitFor(stage: "通过空状态操作打开设置") { app.staticTexts["通用"].exists }
         XCTAssertEqual(window.title, "隧舟 WirePin「设置」")
 
         for (page, heading, title) in [
             ("logs", "日志尚不可用", "日志"),
-            ("service", "尚无可用设置", "设置"),
+            ("service", "通用", "设置"),
             ("about", "workspace.about.description", "关于")
         ] {
             let item = app.descendants(matching: .any)["workspace.navigation.\(page)"].firstMatch
@@ -151,11 +229,11 @@ final class WirePinUITests: XCTestCase {
         try await waitFor(stage: "显示日志导航") { logs.isHittable }
         logs.click()
         app.typeKey(XCUIKeyboardKey.downArrow.rawValue, modifierFlags: [])
-        try await waitFor(stage: "方向键切换设置") { app.staticTexts["尚无可用设置"].exists }
+        try await waitFor(stage: "方向键切换设置") { app.staticTexts["通用"].exists }
 
         app.typeKey("s", modifierFlags: [.control, .command])
         try await waitFor(stage: "快捷键收起侧栏") { !logs.isHittable }
-        XCTAssertTrue(app.staticTexts["尚无可用设置"].exists)
+        XCTAssertTrue(app.staticTexts["通用"].exists)
         app.typeKey("s", modifierFlags: [.control, .command])
         try await waitFor(stage: "快捷键展开侧栏") { logs.isHittable }
         logs.click()
@@ -181,7 +259,7 @@ final class WirePinUITests: XCTestCase {
 
         for (page, heading, title) in [
             ("logs", "日志尚不可用", "日志"),
-            ("service", "尚无可用设置", "设置"),
+            ("service", "通用", "设置"),
             ("about", "workspace.about.description", "关于")
         ] {
             app.descendants(matching: .any)["workspace.navigation.\(page)"].firstMatch.click()
@@ -396,7 +474,7 @@ final class WirePinUITests: XCTestCase {
             try await waitFor(stage: "接口空状态") { app.buttons["打开设置"].isHittable }
             for (page, heading) in [
                 ("logs", "日志尚不可用"),
-                ("service", "尚无可用设置"),
+                ("service", "通用"),
                 ("about", "workspace.about.description")
             ] {
                 let item = app.descendants(matching: .any)["workspace.navigation.\(page)"].firstMatch
