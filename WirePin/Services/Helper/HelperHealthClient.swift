@@ -8,39 +8,10 @@ struct HelperHealthObservation: Equatable, Sendable {
     let observedAt: ContinuousInstant
 }
 
-enum HelperHealthClientError: Error, Equatable, Sendable {
-    case busy, closed, peerRejected, invalidReply, timedOut
-    case connectionInterrupted, connectionInvalidated, transportFailure, clockFailure
-    case remoteFailure(HealthFailureCode)
-}
-
-enum HelperTransportFault: Sendable {
-    case peerRejected, connectionInterrupted, connectionInvalidated, transportFailure, oversizedReply
-}
-
-enum HelperTransportEvent: Sendable {
-    /// The local ID associates the proxy callback; the decoded envelope must match it too.
-    case reply(requestID: UUID, data: Data, effectiveUID: UInt32)
-    /// A nil ID denotes a connection-wide event, rather than a request proxy error.
-    case fault(requestID: UUID?, HelperTransportFault)
-}
-
-/// Factories return an inactive connection. Methods must return promptly and never await the sink.
-/// Only bounded data, system peer evidence and fixed faults may cross the async sink boundary.
-protocol HelperHealthTransport: Sendable {
-    func activate() throws
-    func sendHealth(_ data: Data, requestID: UUID) throws
-    func invalidate()
-}
-
-typealias HelperHealthTransportFactory = @Sendable (
-    _ sink: @escaping @Sendable (HelperTransportEvent) async -> Void
-) throws -> any HelperHealthTransport
-
 actor HelperHealthClient {
     private struct Connection {
         let generation: UUID
-        let transport: any HelperHealthTransport
+        let transport: any HelperTransport
         var serviceInstance: UUID?
         var lastSequence: UInt64 = 0
     }
@@ -55,7 +26,7 @@ actor HelperHealthClient {
 
     private let clock: any HelperClientClock
     private let makeRequestID: @Sendable () -> UUID
-    private let transportFactory: HelperHealthTransportFactory
+    private let transportFactory: HelperTransportFactory
     private var connection: Connection?
     private var pending: Pending?
     private var isClosed = false
@@ -68,7 +39,7 @@ actor HelperHealthClient {
 
     init(clock: any HelperClientClock,
          makeRequestID: @escaping @Sendable () -> UUID,
-         transportFactory: @escaping HelperHealthTransportFactory) {
+         transportFactory: @escaping HelperTransportFactory) {
         self.clock = clock
         self.makeRequestID = makeRequestID
         self.transportFactory = transportFactory
@@ -76,8 +47,8 @@ actor HelperHealthClient {
 
     func checkHealth() async throws -> HelperHealthObservation {
         try Task.checkCancellation()
-        guard !isClosed else { throw HelperHealthClientError.closed }
-        guard pending == nil else { throw HelperHealthClientError.busy }
+        guard !isClosed else { throw HelperClientError.closed }
+        guard pending == nil else { throw HelperClientError.busy }
         let token = UUID()
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
@@ -95,7 +66,7 @@ actor HelperHealthClient {
 
     func close() {
         isClosed = true
-        if pending != nil { finish(.failure(HelperHealthClientError.closed), retireConnection: true) }
+        if pending != nil { finish(.failure(HelperClientError.closed), retireConnection: true) }
         else { retireConnection() }
     }
 
@@ -110,7 +81,7 @@ actor HelperHealthClient {
             request = HealthRequest(requestID: makeRequestID(), deadline: deadline)
             data = try HealthCodec.encodeRequest(request)
         } catch {
-            continuation.resume(throwing: HelperHealthClientError.clockFailure)
+            continuation.resume(throwing: HelperClientError.clockFailure)
             return
         }
         let needsActivation: Bool
@@ -147,7 +118,7 @@ actor HelperHealthClient {
                           responseDeadline: responseDeadline, continuation: continuation, timer: timer)
         do {
             if needsActivation { try activeConnection.transport.activate() }
-            try activeConnection.transport.sendHealth(data, requestID: request.requestID)
+            try activeConnection.transport.send(data, requestID: request.requestID)
         } catch {
             finish(.failure(transportError(error)), retireConnection: true)
         }
@@ -163,7 +134,7 @@ actor HelperHealthClient {
         switch event {
         case .fault(let requestID, let fault):
             if let requestID, pending?.requestID != requestID { return }
-            let error: HelperHealthClientError = switch fault {
+            let error: HelperClientError = switch fault {
             case .peerRejected: .peerRejected
             case .connectionInterrupted: .connectionInterrupted
             case .connectionInvalidated: .connectionInvalidated
@@ -175,7 +146,7 @@ actor HelperHealthClient {
         case .reply(let localID, let data, let effectiveUID):
             guard let pending, pending.generation == generation, pending.requestID == localID else { return }
             guard effectiveUID == 0 else {
-                finish(.failure(HelperHealthClientError.peerRejected), retireConnection: true)
+                finish(.failure(HelperClientError.peerRejected), retireConnection: true)
                 return
             }
             let instant: ContinuousInstant
@@ -186,23 +157,23 @@ actor HelperHealthClient {
                 guard reply.requestID == pending.requestID, reply.sequence > 0,
                       connection?.serviceInstance == nil || connection?.serviceInstance == reply.serviceInstanceID,
                       reply.sequence > (connection?.lastSequence ?? 0) else {
-                    throw HelperHealthClientError.invalidReply
+                    throw HelperClientError.invalidReply
                 }
                 connection?.serviceInstance = reply.serviceInstanceID
                 connection?.lastSequence = reply.sequence
                 switch reply.outcome {
                 case .failure(let code):
-                    finish(.failure(HelperHealthClientError.remoteFailure(code)), retireConnection: false)
+                    finish(.failure(HelperClientError.remoteFailure(code)), retireConnection: false)
                 case .success(let health):
                     guard health.helperEffectiveUID == effectiveUID else {
-                        throw HelperHealthClientError.invalidReply
+                        throw HelperClientError.invalidReply
                     }
                     let observation = HelperHealthObservation(requestID: pending.requestID,
                         serviceInstanceID: reply.serviceInstanceID, sequence: reply.sequence, observedAt: instant)
                     finish(.success(observation), retireConnection: false)
                 }
             } catch {
-                finish(.failure(HelperHealthClientError.invalidReply), retireConnection: true)
+                finish(.failure(HelperClientError.invalidReply), retireConnection: true)
             }
         }
     }
@@ -210,18 +181,18 @@ actor HelperHealthClient {
     private func responseInstant(for deadline: RequestDeadline) throws -> ContinuousInstant {
         let instant: ContinuousInstant
         do { instant = try clock.now() }
-        catch { throw HelperHealthClientError.clockFailure }
-        guard instant.bootSessionID == deadline.bootSessionID else { throw HelperHealthClientError.clockFailure }
-        guard instant.continuousNanoseconds < deadline.continuousNanoseconds else { throw HelperHealthClientError.timedOut }
+        catch { throw HelperClientError.clockFailure }
+        guard instant.bootSessionID == deadline.bootSessionID else { throw HelperClientError.clockFailure }
+        guard instant.continuousNanoseconds < deadline.continuousNanoseconds else { throw HelperClientError.timedOut }
         return instant
     }
 
     private func timerFinished(generation: UUID, token: UUID, failed: Bool) {
         guard let pending, pending.generation == generation, pending.token == token else { return }
-        if failed { finish(.failure(HelperHealthClientError.clockFailure), retireConnection: true); return }
+        if failed { finish(.failure(HelperClientError.clockFailure), retireConnection: true); return }
         do {
             _ = try responseInstant(for: pending.responseDeadline)
-            finish(.failure(HelperHealthClientError.clockFailure), retireConnection: true)
+            finish(.failure(HelperClientError.clockFailure), retireConnection: true)
         } catch {
             finish(.failure(error), retireConnection: true)
         }
@@ -242,8 +213,8 @@ actor HelperHealthClient {
         old?.transport.invalidate()
     }
 
-    private func transportError(_ error: any Error) -> HelperHealthClientError {
-        guard let error = error as? HelperHealthClientError, error == .peerRejected else { return .transportFailure }
+    private func transportError(_ error: any Error) -> HelperClientError {
+        guard let error = error as? HelperClientError, error == .peerRejected else { return .transportFailure }
         return error
     }
 }

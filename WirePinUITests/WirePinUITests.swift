@@ -9,6 +9,19 @@ final class WirePinUITests: XCTestCase {
     }
 
     @MainActor
+    func testConfigurationListCanReloadWithoutInventingInstallationState() {
+        let app = workspaceApplication()
+        app.launch()
+        defer { app.terminate() }
+        let reload = app.buttons["workspace.configurations.refresh"]
+        XCTAssertTrue(reload.waitForExistence(timeout: Self.uiTimeoutSeconds))
+        XCTAssertTrue(app.staticTexts["无法载入接口"].waitForExistence(timeout: Self.uiTimeoutSeconds))
+        reload.click()
+        XCTAssertFalse(app.staticTexts["助手未安装"].exists)
+        XCTAssertFalse(app.buttons["连接"].exists)
+    }
+
+    @MainActor
     func testMenuWarningKeepsCompactWidthInBothAppearances() throws {
         let device = XCUIDevice.shared
         let original = device.appearance
@@ -227,7 +240,7 @@ final class WirePinUITests: XCTestCase {
 
         let window = app.windows.firstMatch
         try await waitFor(stage: "导航测试显示工作区") { window.exists }
-        try await waitFor(stage: "导航测试显示接口空状态") { app.staticTexts["接口信息尚未就绪"].exists }
+        try await waitFor(stage: "导航测试显示接口空状态") { app.staticTexts["无法载入接口"].exists }
         XCTAssertEqual(window.title, "隧舟 WirePin「接口」")
         let screen = try visibleFrame(containing: window.frame)
         let expected = CGRect(x: screen.midX - 512, y: screen.midY - 300, width: 1_024, height: 600)
@@ -240,7 +253,7 @@ final class WirePinUITests: XCTestCase {
         XCTAssertFalse(app.buttons["连接"].exists)
 
         XCTAssertFalse(app.descendants(matching: .any)["workspace.navigation.overview"].firstMatch.exists)
-        let heading = app.staticTexts["接口信息尚未就绪"]
+        let heading = app.staticTexts["无法载入接口"]
         XCTAssertEqual(heading.frame.midY, window.frame.midY, accuracy: 90)
         app.typeKey("n", modifierFlags: .command)
         XCTAssertEqual(app.windows.count, 1)

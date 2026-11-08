@@ -11,7 +11,7 @@ final class HelperHealthModel {
 
     enum State: Equatable {
         case unchecked, checking, responding
-        case failed(HelperHealthClientError)
+        case failed(HelperClientError)
     }
 
     private(set) var state: State = .unchecked
@@ -48,7 +48,7 @@ final class HelperHealthModel {
     convenience init() {
         guard let identifier = Bundle.main.bundleIdentifier,
               let installation = try? HelperInstallation(appIdentifier: identifier) else {
-            self.init() { throw HelperHealthClientError.peerRejected }
+            self.init() { throw HelperClientError.peerRejected }
             return
         }
         let client = try? HelperHealthClient(
@@ -59,7 +59,7 @@ final class HelperHealthModel {
             .observe(paths: [installation.helperPath, installation.daemonPath, installation.bindingDirectoryPath],
                      stagingPath: installation.stagingDirectoryPath)
         }) {
-            guard let client else { throw HelperHealthClientError.peerRejected }
+            guard let client else { throw HelperClientError.peerRejected }
             return try await client.checkHealth()
         }
     }
@@ -137,7 +137,7 @@ final class HelperHealthModel {
             guard !Task.isCancelled else { state = lastCompletedState ?? .unchecked; return }
             consecutiveFailures += 1
                 installationPresence = inspectInstallation()
-            state = .failed(error as? HelperHealthClientError ?? .transportFailure)
+            state = .failed(error as? HelperClientError ?? .transportFailure)
             lastCompletedState = state
             nextAutomaticCheckAt = now().advanced(by: Self.retryInterval)
         }

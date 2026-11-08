@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import WirePin
+@testable import WirePinCore
 
 @Suite struct ConfigurationParserTests {
     private typealias F = ConfigurationTestFixtures
@@ -44,7 +44,7 @@ import Testing
         PresharedKey = \(F.presharedKey)
         AllowedIPs = 10.0.0.99/24, ::/0
         allowedips = 192.0.2.1/32
-        Endpoint = VPN.Example.com.:51820
+        Endpoint = wg.Example.com.:51820
         PersistentKeepalive = 00025
         """)
         #expect(parsed.interface.addresses.map(\.address.stringRepresentation) == ["10.0.0.2", "2001:db8::2", "192.0.2.1"])
@@ -55,10 +55,10 @@ import Testing
         let peer = try #require(parsed.peers.first)
         #expect(peer.presharedKey?.base64EncodedString == F.presharedKey)
         #expect(peer.allowedIPs.map(\.networkAddress.stringRepresentation) == ["10.0.0.0", "::", "192.0.2.1"])
-        #expect(peer.endpoint?.host == "VPN.Example.com.")
+        #expect(peer.endpoint?.host == "wg.Example.com.")
         #expect(peer.persistentKeepalive == 25)
         #expect(parsed.summary.peers.first?.publicKey.base64EncodedString == F.peerKey())
-        #expect(parsed.summary.peers.first?.endpoint?.host == "VPN.Example.com.")
+        #expect(parsed.summary.peers.first?.endpoint?.host == "wg.Example.com.")
     }
 
     @Test func supportsInterfaceAfterPeersWithoutReorderingPeerIdentity() throws {
@@ -230,6 +230,14 @@ import Testing
         #expect(peer.allowedIPs.count == 10_000)
         #expect(peer.allowedIPs.first?.networkAddress.stringRepresentation == "10.0.0.0")
         #expect(peer.allowedIPs.last?.prefixLength == 24)
+    }
+
+    @Test func fieldRangesStillReferToOriginalUTF8BytesAcrossMixedNewlines() throws {
+        let text = "\u{feff}# 注释\r\n[Interface]\rPrivateKey=\(F.privateKey)\nAddress=10.0.0.1/24, ::1/128\r\n[Peer]\nPublicKey=\(F.peerKey())"
+        let source = Data(text.utf8)
+        let fields = try ConfigurationParser.fieldLocations(in: source)
+        #expect(fields.map(\.field) == [.privateKey, .address, .address, .publicKey])
+        #expect(fields.map { String(decoding: source[$0.range], as: UTF8.self) } == [F.privateKey, "10.0.0.1/24", "::1/128", F.peerKey()])
     }
 
     private func parse(_ text: String) throws -> ParsedConfiguration { try ConfigurationParser.parse(Data(text.utf8)) }

@@ -5,6 +5,14 @@ import Testing
 
 @Suite(.timeLimit(.minutes(1)))
 struct ConfigurationImportFileTests {
+    @Test func systemDirectorySelectionFollowsDirectoryLinks() throws {
+        let fixture = try ImportFileFixture(); defer { fixture.clean() }
+        let link = fixture.directory.appendingPathComponent("system")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: URL(fileURLWithPath: "/private/etc/wireguard"))
+        #expect(ConfigurationImportFile.isSystemConfiguration(link))
+        #expect(!ConfigurationImportFile.isSystemConfiguration(fixture.file))
+    }
+
     @Test(arguments: [0, 1, 262143, 262144])
     func preservesExactBytesAndFilename(count: Int) throws {
         let fixture = try ImportFileFixture(); defer { fixture.clean() }

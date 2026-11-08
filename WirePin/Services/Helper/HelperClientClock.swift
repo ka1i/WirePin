@@ -13,7 +13,7 @@ struct SystemHelperClientClock: HelperClientClock {
         do {
             let boot = try SystemContinuousClock.bootSessionID()
             return ContinuousInstant(bootSessionID: boot, continuousNanoseconds: try SystemContinuousClock.continuousNanoseconds())
-        } catch { throw HelperHealthClientError.clockFailure }
+        } catch { throw HelperClientError.clockFailure }
     }
 
     func sleep(until deadline: RequestDeadline) async throws {
@@ -22,7 +22,7 @@ struct SystemHelperClientClock: HelperClientClock {
             try Task.checkCancellation()
             let anchor = continuousClock.now
             let instant = try now()
-            guard instant.bootSessionID == deadline.bootSessionID else { throw HelperHealthClientError.clockFailure }
+            guard instant.bootSessionID == deadline.bootSessionID else { throw HelperClientError.clockFailure }
             guard instant.continuousNanoseconds < deadline.continuousNanoseconds else { return }
             let remaining = deadline.continuousNanoseconds - instant.continuousNanoseconds
             let chunk = Int64(min(remaining, UInt64(Int64.max)))

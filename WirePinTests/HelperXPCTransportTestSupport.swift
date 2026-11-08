@@ -77,6 +77,7 @@ final class ControlledHelperXPCChannel: HelperXPCChannel, Sendable {
 private final class ControlledHealthProxy: NSObject, HelperXPCProtocol, Sendable {
     private let owner: ControlledHelperXPCChannel
     init(owner: ControlledHelperXPCChannel) { self.owner = owner }
+    func configuration(_ request: Data, withReply reply: @escaping @Sendable (Data) -> Void) { owner.send(request, reply: reply) }
     func health(_ request: Data, withReply reply: @escaping @Sendable (Data) -> Void) { owner.send(request, reply: reply) }
 }
 

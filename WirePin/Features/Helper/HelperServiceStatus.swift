@@ -2,9 +2,9 @@ import WirePinCore
 
 enum HelperServiceStatus: Equatable {
     case unchecked, checking, notInstalled, needsRepair, responding
-    case unreachable(HelperHealthClientError)
-    case verificationFailed(HelperHealthClientError)
-    case unconfirmed(HelperHealthClientError)
+    case unreachable(HelperClientError)
+    case verificationFailed(HelperClientError)
+    case unconfirmed(HelperClientError)
 
     init(health: HelperHealthModel.State, installation: HelperInstallationPresence) {
         switch health {

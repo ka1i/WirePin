@@ -14,12 +14,13 @@ struct HelperServiceStatusTests {
         let paths = [directory.appendingPathComponent("helper").path]
         let health = HelperHealthModel(inspectInstallation: {
             .observe(paths: paths, stagingPath: stage.path)
-        }) { throw HelperHealthClientError.transportFailure }
+        }) { throw HelperClientError.transportFailure }
         await health.refresh()
         #expect(health.installationPresence == .residue)
         #expect(health.serviceStatus == .needsRepair)
         #expect(health.statusTone == .warning)
-        let menu = MenuBarPresentation(helperStatus: health.serviceStatus)
+        let menu = MenuBarPresentation(helperStatus: health.serviceStatus, listState: .unavailable,
+            configurationCount: 0)
         guard case .notice(let notice) = menu.content else {
             Issue.record("Incomplete installation must offer repair")
             return
@@ -32,11 +33,12 @@ struct HelperServiceStatusTests {
     }
 
     @Test func confirmedAbsenceIsSharedBySettingsAndMenu() async {
-        let health = HelperHealthModel(inspectInstallation: { .missing }) { throw HelperHealthClientError.transportFailure }
+        let health = HelperHealthModel(inspectInstallation: { .missing }) { throw HelperClientError.transportFailure }
         await health.refresh()
         #expect(health.serviceStatus == .notInstalled)
         #expect(health.serviceStatus.label == "未安装")
-        let menu = MenuBarPresentation(helperStatus: health.serviceStatus)
+        let menu = MenuBarPresentation(helperStatus: health.serviceStatus, listState: .unavailable,
+            configurationCount: 0)
         guard case .notice(let notice) = menu.content else {
             Issue.record("Missing helper must have an actionable notice")
             return
@@ -48,7 +50,7 @@ struct HelperServiceStatusTests {
 
     @Test(arguments: [HelperInstallationPresence.present, .unknown])
     func connectionFailureCannotInventMissingInstallation(_ presence: HelperInstallationPresence) async {
-        let health = HelperHealthModel(inspectInstallation: { presence }) { throw HelperHealthClientError.transportFailure }
+        let health = HelperHealthModel(inspectInstallation: { presence }) { throw HelperClientError.transportFailure }
         await health.refresh()
         #expect(health.serviceStatus == .unreachable(.transportFailure))
         #expect(health.serviceStatus.label == "无法连接")
@@ -65,8 +67,8 @@ struct HelperServiceStatusTests {
         #expect(health.statusTone == .success)
     }
 
-    @Test(arguments: [HelperHealthClientError.peerRejected, .invalidReply, .remoteFailure(.unsupportedVersion)])
-    func verificationFailureOverridesMissingFiles(_ error: HelperHealthClientError) async {
+    @Test(arguments: [HelperClientError.peerRejected, .invalidReply, .remoteFailure(.unsupportedVersion)])
+    func verificationFailureOverridesMissingFiles(_ error: HelperClientError) async {
         let health = HelperHealthModel(inspectInstallation: { .missing }) { throw error }
         await health.refresh()
         #expect(health.serviceStatus == .verificationFailed(error))
@@ -74,8 +76,8 @@ struct HelperServiceStatusTests {
         #expect(health.statusTone == .error)
     }
 
-    @Test(arguments: [HelperHealthClientError.remoteFailure(.deadlineExpired), .remoteFailure(.capacityExceeded)])
-    func temporaryRemoteRejectionLeavesHealthUnconfirmed(_ error: HelperHealthClientError) async {
+    @Test(arguments: [HelperClientError.remoteFailure(.deadlineExpired), .remoteFailure(.capacityExceeded)])
+    func temporaryRemoteRejectionLeavesHealthUnconfirmed(_ error: HelperClientError) async {
         let health = HelperHealthModel(inspectInstallation: { .missing }) { throw error }
         await health.refresh()
         #expect(health.serviceStatus == .unconfirmed(error))
@@ -95,7 +97,7 @@ struct HelperServiceStatusTests {
 
         let first = Task { await health.refresh() }
         let initial = try #require(await requests.next())
-        initial.resume(throwing: HelperHealthClientError.transportFailure)
+        initial.resume(throwing: HelperClientError.transportFailure)
         await first.value
         #expect(health.serviceStatus == .notInstalled)
 
@@ -104,7 +106,7 @@ struct HelperServiceStatusTests {
         let pending = try #require(await requests.next())
         #expect(health.serviceStatus == .notInstalled)
         recheck.cancel()
-        if fails { pending.resume(throwing: HelperHealthClientError.transportFailure) }
+        if fails { pending.resume(throwing: HelperClientError.transportFailure) }
         else {
             pending.resume(returning: HelperHealthObservation(requestID: UUID(), serviceInstanceID: UUID(), sequence: 1,
                 observedAt: ContinuousInstant(bootSessionID: UUID(), continuousNanoseconds: 1)))
@@ -117,7 +119,7 @@ struct HelperServiceStatusTests {
 
     @Test func recheckRefreshesInstallationEvidence() async {
         var presence = HelperInstallationPresence.missing
-        let health = HelperHealthModel(inspectInstallation: { presence }) { throw HelperHealthClientError.connectionInvalidated }
+        let health = HelperHealthModel(inspectInstallation: { presence }) { throw HelperClientError.connectionInvalidated }
         await health.refresh()
         #expect(health.serviceStatus == .notInstalled)
         presence = .present

@@ -4,7 +4,7 @@ import WirePinCore
 
 /// The adapter alone owns a channel. Implementations must not synchronously reenter callbacks
 /// on the initiating call stack. Callbacks may arrive concurrently on other queues and in any order.
-/// This boundary describes only health IO, not peer authentication or wire decoding.
+/// This boundary carries helper IO; peer authentication and wire decoding remain explicit.
 protocol HelperXPCChannel: AnyObject {
     var effectiveUserIdentifier: UInt32 { get }
     func setRemoteInterface(_ interface: NSXPCInterface)
@@ -23,7 +23,9 @@ typealias HelperXPCChannelBuilder = @Sendable (
 /// including proxy use, UID sampling and cleanup, stay inside this lock. Foundation retains
 /// callbacks outside Swift's exclusive sending regions, hence the lock's unchecked storage.
 /// Handlers capture this owner weakly. Only fixed faults or root, bounded replies enter Tasks.
-final class HelperXPCTransport: HelperHealthTransport, Sendable {
+final class HelperXPCTransport: HelperTransport, Sendable {
+    enum Method: Sendable { case health, configuration }
+    private let method: Method
     private struct State {
         var channel: (any HelperXPCChannel)?
         var active = false
@@ -35,22 +37,24 @@ final class HelperXPCTransport: HelperHealthTransport, Sendable {
     /// for malformed syntax). Creation is lazy: neither this factory nor the client init connects.
     static func makeFactory(expectedHelper: ExactCodeIdentity,
                             serviceName: String = HelperServiceIdentity.machServiceName,
+                            method: Method = .health,
                             makeChannel: @escaping HelperXPCChannelBuilder = { service, options in
                                 FoundationHelperXPCChannel(service: service, options: options)
-                            }) throws -> HelperHealthTransportFactory {
+                            }) throws -> HelperTransportFactory {
         guard expectedHelper.signingIdentifier == HelperServiceIdentity.helperIdentifier else {
-            throw HelperHealthClientError.peerRejected
+            throw HelperClientError.peerRejected
         }
         let requirement = try expectedHelper.requirementString()
         return { sink in
-            return HelperXPCTransport(requirement: requirement, serviceName: serviceName, makeChannel: makeChannel, sink: sink)
+            return HelperXPCTransport(requirement: requirement, serviceName: serviceName, method: method, makeChannel: makeChannel, sink: sink)
         }
     }
 
-    private init(requirement: String, serviceName: String, makeChannel: HelperXPCChannelBuilder,
+    private init(requirement: String, serviceName: String, method: Method, makeChannel: HelperXPCChannelBuilder,
                  sink: @escaping @Sendable (HelperTransportEvent) async -> Void) {
         state = OSAllocatedUnfairLock(uncheckedState: State())
         self.sink = sink
+        self.method = method
         state.withLockUnchecked { state in
             let channel = makeChannel(serviceName, .privileged)
             state.channel = channel
@@ -64,21 +68,25 @@ final class HelperXPCTransport: HelperHealthTransport, Sendable {
 
     func activate() throws {
         try state.withLockUnchecked { state in
-            guard let channel = state.channel else { throw HelperHealthClientError.transportFailure }
+            guard let channel = state.channel else { throw HelperClientError.transportFailure }
             guard !state.active else { return }
             channel.activate()
             state.active = true
         }
     }
 
-    func sendHealth(_ data: Data, requestID: UUID) throws {
+    func send(_ data: Data, requestID: UUID) throws {
         try state.withLockUnchecked { state in
-            guard state.active, let channel = state.channel else { throw HelperHealthClientError.transportFailure }
+            guard state.active, let channel = state.channel else { throw HelperClientError.transportFailure }
             let proxy = channel.remoteObjectProxy { [weak self] _ in
                 self?.requestFault(requestID: requestID, .transportFailure)
             }
-            guard let health = proxy as? any HelperXPCProtocol else { throw HelperHealthClientError.transportFailure }
-            health.health(data) { [weak self] data in self?.reply(data, requestID: requestID) }
+            guard let health = proxy as? any HelperXPCProtocol else { throw HelperClientError.transportFailure }
+            let reply: @Sendable (Data) -> Void = { [weak self] data in self?.reply(data, requestID: requestID) }
+            switch method {
+            case .health: health.health(data, withReply: reply)
+            case .configuration: health.configuration(data, withReply: reply)
+            }
         }
     }
 

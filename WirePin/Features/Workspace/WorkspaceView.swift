@@ -6,6 +6,7 @@ struct WorkspaceView: View {
     var onWindowAttached: @MainActor (NSWindow) -> Void = { _ in }
     @State private var windowChromeHeight: CGFloat?
     @State private var showsHelperSetup = false
+    @State private var configurations = ConfigurationWorkspaceModel()
     @State private var helper = HelperModel()
 
     var body: some View {
@@ -25,7 +26,18 @@ struct WorkspaceView: View {
             minWidth: WorkspaceWindowMetrics.minimumFrameWidth,
             minHeight: windowChromeHeight.map { max(0, WorkspaceWindowMetrics.minimumFrameHeight - $0) } ?? 0
         )
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button { Task { await configurations.refresh() } } label: {
+                    Label("重新载入接口", systemImage: "arrow.clockwise")
+                }
+                .help("重新载入接口列表")
+                .disabled(configurations.listState == .loading || configurations.isImporting)
+                .accessibilityIdentifier("workspace.configurations.refresh")
+            }
+        }
         .task {
+            await configurations.refresh()
             if !AppLifecycle.isTestHost,
                let installation = try? HelperInstallation(appIdentifier: HelperServiceIdentity.appIdentifier) {
                 showsHelperSetup = HelperSetupPolicy.shouldOfferSetup(
@@ -38,6 +50,12 @@ struct WorkspaceView: View {
         } message: {
             Text("管理 WireGuard 接口需要安装可信后端助手，并由 macOS 请求管理员授权。你也可以稍后在设置中安装。")
         }
+        .onChange(of: helper.health.state) { _, state in
+            if state == .responding { Task { await configurations.refresh() } }
+        }
+        .onChange(of: configurations.lastImportedName) { _, name in
+            if let name { selection = .interface(name) }
+        }
         .background(WorkspaceWindowConfiguration(onWindowAttached: onWindowAttached) { height in
             if windowChromeHeight != height { windowChromeHeight = height }
         })
@@ -46,10 +64,22 @@ struct WorkspaceView: View {
     private var sidebar: some View {
         List(selection: $selection) {
             Section("接口") {
-                Text("尚未载入接口信息")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .selectionDisabled()
+                ForEach(configurations.configurations) { configuration in
+                    Label(configuration.displayName.value, systemImage: "network")
+                        .tag(WorkspaceSelection.interface(configuration.interfaceName.value))
+                        .accessibilityIdentifier("workspace.interface." + configuration.interfaceName.value)
+                }
+                if configurations.configurations.isEmpty {
+                    Text(configurations.listState == .loaded ? "尚未导入配置" : "接口列表尚未就绪")
+                        .font(.caption).foregroundStyle(.secondary).selectionDisabled()
+                }
+                if configurations.unavailableCount > 0 {
+                    Text("\(configurations.unavailableCount) 个配置无法读取")
+                        .font(.caption).foregroundStyle(.secondary).selectionDisabled()
+                }
+                if configurations.listState == .unavailable && !configurations.configurations.isEmpty {
+                    Text("列表未更新").font(.caption).foregroundStyle(StatusTone.warning.color).selectionDisabled()
+                }
             }
             Section("应用") {
                 Label("日志", systemImage: "doc.text")
@@ -71,14 +101,15 @@ struct WorkspaceView: View {
     private var detail: some View {
         switch selection {
         case nil:
-            ContentUnavailableView {
-                Label("接口信息尚未就绪", systemImage: "network")
-            } actions: {
-                Button("打开设置") { selection = .service }
+            ConfigurationOverviewView(configurations: configurations, health: helper.health) { selection = .service }
+        case .interface(let name):
+            if let record = configurations.configurations.first(where: { $0.interfaceName.value == name }) {
+                ConfigurationDetailView(configuration: record)
+            } else {
+                ContentUnavailableView("配置不在当前列表中", systemImage: "network", description: Text("请重新载入接口列表。"))
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
         case .service:
-            SettingsView()
+            SettingsView(helper: helper, configurations: configurations)
         case .logs:
             PageScrollView {
                 Text("日志尚不可用").font(.headline)

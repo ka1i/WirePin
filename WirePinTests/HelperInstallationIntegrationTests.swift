@@ -9,7 +9,7 @@ import WirePinCore
 @Suite(.enabled(if: Bundle.main.bundleIdentifier?.hasPrefix("com.ixayda.WirePin.InstallProbe-") == true))
 @MainActor
 struct HelperInstallationIntegrationTests {
-    @Test func installsAuthenticatesRejectsDuplicateAndCleansIsolatedService() async throws {
+    @Test func installsAuthenticatesImportsAndCleansIsolatedService() async throws {
         let prepared = try HelperInstaller.prepare()
         let request = prepared.request
         let installation = request.installation
@@ -18,7 +18,7 @@ struct HelperInstallationIntegrationTests {
             var info = stat()
             try #require(lstat(path, &info) != 0 && errno == ENOENT, "Probe namespace must start empty")
         }
-        let source = try HelperInstallBootstrap.script(helperURL: prepared.helper, request: request)
+        let installationScript = try HelperInstallBootstrap.script(helperURL: prepared.helper, request: request)
         var attempted = false
         defer {
             let paths = [installation.helperPath, installation.daemonPath, installation.bindingDirectoryPath]
@@ -28,7 +28,7 @@ struct HelperInstallationIntegrationTests {
             }
         }
         attempted = true
-        let output = try HelperInstallBootstrap.authorize(source)
+        let output = try HelperInstallBootstrap.authorize(installationScript)
         let receipt = try HelperInstallBootstrap.decodeReceipt(output, requestID: request.requestID)
         try #require(receipt.outcome == .installed)
 
@@ -37,7 +37,7 @@ struct HelperInstallationIntegrationTests {
         #expect(response.sequence > 0)
         await client.close()
 
-        let duplicate = try HelperInstallBootstrap.authorize(source)
+        let duplicate = try HelperInstallBootstrap.authorize(installationScript)
         #expect(try HelperInstallBootstrap.decodeReceipt(duplicate, requestID: request.requestID).outcome == .occupied)
 
         let wrongHelper = try ExactCodeIdentity(signingIdentifier: HelperServiceIdentity.helperIdentifier, cdhash: String(repeating: "0", count: 40))
@@ -53,6 +53,28 @@ struct HelperInstallationIntegrationTests {
         let reply = try await rawHealth(data, service: installation.serviceLabel, expected: request.helper)
         let decoded = try HealthCodec.decodeReply(reply)
         #expect(decoded.outcome == .failure(.unsupportedVersion))
+
+        let configurations = try HelperConfigurationClient(expectedHelper: request.helper, serviceName: installation.serviceLabel)
+        #expect(try await configurations.list().configurations.isEmpty)
+        let source = Data("[Interface]\nPrivateKey = dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo=\nAddress = 10.0.0.2/24\n[Peer]\nPublicKey = AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\nAllowedIPs = 0.0.0.0/0\n".utf8)
+        let input = FileManager.default.temporaryDirectory.appendingPathComponent("WirePin-Import-" + UUID().uuidString + ".conf")
+        try source.write(to: input)
+        defer { try? FileManager.default.removeItem(at: input) }
+        let model = ConfigurationWorkspaceModel(readFile: { try ConfigurationImportFile.read($0) }, list: { try await configurations.list() }, importConfiguration: { try await configurations.importConfiguration($0, name: $1, displayName: $2) })
+        await model.importFile(input)
+        #expect(model.needsName)
+        await model.confirmName("wg0")
+        #expect(model.importState == .imported(try InterfaceName("wg0")))
+        #expect(model.configurations.count == 1)
+        #expect(model.configurations.first?.revision == ConfigurationRevision.digest(source))
+        await #expect(throws: ConfigurationClientError.rejected(.nameConflict)) {
+            try await configurations.importConfiguration(source, name: InterfaceName("wg0"), displayName: ConfigurationDisplayName("wg0"))
+        }
+        await #expect(throws: ConfigurationClientError.rejected(.invalidConfiguration)) {
+            try await configurations.importConfiguration(Data("invalid".utf8), name: InterfaceName("bad"), displayName: ConfigurationDisplayName("bad"))
+        }
+        #expect(try await configurations.list().configurations.count == 1)
+
     }
 
     private func cleanup(_ request: FirstInstallRequest) throws {
@@ -73,7 +95,7 @@ struct HelperInstallationIntegrationTests {
         /bin/launchctl bootout "system/$label"
         if /bin/launchctl print "system/$label" >/dev/null 2>&1; then exit 1; else test "$?" -eq 113; fi
         /bin/rm -f \(quote(installation.helperPath)) \(quote(installation.daemonPath)) "$binding"
-        /bin/rmdir \(quote(installation.bindingDirectoryPath))
+        /bin/rm -rf -- \(quote(installation.bindingDirectoryPath))
         """
         // The test invokes the same native authorization mechanism; this is not a product uninstall API.
         let escaped = commands.replacingOccurrences(of: "\\", with: "\\\\")
@@ -96,10 +118,10 @@ struct HelperInstallationIntegrationTests {
         }
         defer { timeout.cancel() }
         guard let proxy = connection.remoteObjectProxyWithErrorHandler({ _ in continuation.finish() }) as? any HelperXPCProtocol else {
-            throw HelperHealthClientError.transportFailure
+            throw HelperClientError.transportFailure
         }
         proxy.health(data) { reply in continuation.yield(reply); continuation.finish() }
         for await value in stream { return value }
-        throw HelperHealthClientError.timedOut
+        throw HelperClientError.timedOut
     }
 }

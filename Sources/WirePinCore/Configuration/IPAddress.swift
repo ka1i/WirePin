@@ -44,6 +44,8 @@ public struct IPAddress: Hashable, Sendable {
 
     func masked(to prefixLength: UInt8) -> IPAddress {
         precondition(prefixLength <= maximumPrefixLength)
+        if prefixLength == maximumPrefixLength { return self }
+        if prefixLength == 0 { return IPAddress(family: family, bytes: [UInt8](repeating: 0, count: bytes.count)) }
         var network = bytes
         for index in network.indices {
             let bits = min(8, max(0, Int(prefixLength) - index * 8))

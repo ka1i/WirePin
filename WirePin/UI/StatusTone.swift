@@ -13,6 +13,15 @@ enum StatusTone: Equatable {
         case .error: .red
         }
     }
+
+    static func operationFailure(_ error: HelperClientError) -> Self {
+        switch error {
+        case .peerRejected, .remoteFailure: .error
+        // A malformed reply cannot establish whether a mutation committed.
+        case .invalidReply, .busy, .closed, .timedOut, .connectionInterrupted, .connectionInvalidated,
+             .transportFailure, .clockFailure: .warning
+        }
+    }
 }
 
 struct StatusMessage: Equatable {

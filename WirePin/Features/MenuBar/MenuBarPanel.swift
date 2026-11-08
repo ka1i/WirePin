@@ -7,6 +7,7 @@ struct MenuBarPanel: View {
     @Binding var selection: WorkspaceSelection?
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismiss) private var dismiss
+    @State private var configurations = ConfigurationWorkspaceModel()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -15,8 +16,22 @@ struct MenuBarPanel: View {
                 hint("正在检查可信后端助手…")
             case .notice(let notice):
                 warning(notice)
-            case .ready:
-                EmptyView()
+            case .loadingConfigurations:
+                hint("正在载入配置…")
+            case .empty:
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("尚无本机配置").font(.system(size: 13, weight: .medium))
+                    Text("从本机配置目录载入").font(.system(size: 12)).foregroundStyle(.secondary)
+                        .help("配置目录：/etc/wireguard")
+                }.padding(.horizontal, 12).padding(.vertical, 7)
+            case .interfaces(let notice):
+                if let notice { warning(notice) }
+                Text("接口").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                    .padding(.horizontal, 12).padding(.bottom, 3)
+                ForEach(configurations.configurations, id: \.interfaceName) { configuration in
+                    Text(configuration.displayName.value).font(.system(size: 13)).lineLimit(1)
+                        .padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+                }
             }
             Divider().padding(.horizontal, 7).padding(.vertical, 5)
             MenuCommand(title: "打开 WirePin…", symbol: "sidebar.left", action: openWorkspace)
@@ -34,12 +49,14 @@ struct MenuBarPanel: View {
         .onAppear { NSApp.activate() }
         .task {
             await health.refresh()
+            await configurations.refresh()
         }
         .onExitCommand { dismiss() }
     }
 
     private var presentation: MenuBarPresentation {
-        MenuBarPresentation(helperStatus: health.serviceStatus)
+        MenuBarPresentation(helperStatus: health.serviceStatus, listState: configurations.listState,
+            configurationCount: configurations.configurations.count, listError: configurations.listError)
     }
 
     private func openWorkspace() {

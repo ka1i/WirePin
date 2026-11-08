@@ -16,8 +16,19 @@ public struct ConfigurationParseError: Error, Equatable, Sendable, CustomStringC
 
         static func matching(_ name: Substring) -> Self? {
             guard name.utf8.allSatisfy({ $0 < 128 }) else { return nil }
-            let folded = name.lowercased()
-            return allCases.first { $0.rawValue.lowercased() == folded }
+            return switch name.lowercased() {
+            case "privatekey": .privateKey
+            case "address": .address
+            case "dns": .dns
+            case "listenport": .listenPort
+            case "mtu": .mtu
+            case "publickey": .publicKey
+            case "presharedkey": .presharedKey
+            case "allowedips": .allowedIPs
+            case "endpoint": .endpoint
+            case "persistentkeepalive": .persistentKeepalive
+            default: nil
+            }
         }
 
         var isList: Bool { self == .address || self == .dns || self == .allowedIPs }

@@ -5,6 +5,44 @@ import WirePinCore
 @testable import WirePinHelper
 
 final class HelperConnectionGateTests: XCTestCase {
+    func testConfigurationRequestsUseAuthenticatedAdmissionAndBindingRevocation() throws {
+        let context = try ConnectionGateContext()
+        let connection = try XCTUnwrap(context.gate.admit(effectiveUID: 501))
+        let request = ConfigurationRequest(requestID: UUID(), deadline: RequestDeadline(bootSessionID: context.boot, continuousNanoseconds: 1_000), operation: .list)
+        let data = try ConfigurationCodec.encodeRequest(request)
+        for revoked in [false, true] {
+            if revoked { context.observations.binding.withLock { $0 = nil } }
+            XCTAssertTrue(context.gate.beginRequest(connection: connection))
+            let completed = expectation(description: "configuration reply")
+            let result = Mutex<Data?>(nil)
+            context.gate.enqueueConfiguration(connection: connection, request: data) { reply in
+                result.withLock { $0 = reply }
+                completed.fulfill()
+            }
+            wait(for: [completed], timeout: 2)
+            if revoked { XCTAssertNil(result.withLock { $0 }) }
+            else {
+                let reply = try ConfigurationCodec.decodeReply(XCTUnwrap(result.withLock { $0 }))
+                XCTAssertEqual(reply.outcome, .listed(ConfigurationList(configurations: [])))
+            }
+        }
+    }
+
+    func testConfigurationCompletionReleasesAdmissionBeforeReply() throws {
+        let context = try ConnectionGateContext()
+        let connection = try XCTUnwrap(context.gate.admit(effectiveUID: 501))
+        XCTAssertTrue(context.gate.beginRequest(connection: connection))
+        let request = ConfigurationRequest(requestID: UUID(), deadline: RequestDeadline(bootSessionID: context.boot, continuousNanoseconds: 1_000), operation: .list)
+        let completed = expectation(description: "next request admitted")
+        let admitted = Mutex(false)
+        context.gate.enqueueConfiguration(connection: connection, request: try ConfigurationCodec.encodeRequest(request)) { _ in
+            admitted.withLock { $0 = context.gate.beginRequest(connection: connection) }
+            completed.fulfill()
+        }
+        wait(for: [completed], timeout: 2)
+        XCTAssertTrue(admitted.withLock { $0 })
+    }
+
     func testSeventeenthConnectionIsRejectedAndReleasedSlotCanBeReused() throws {
         let context = try ConnectionGateContext()
         let connections = (0..<16).compactMap { _ in context.gate.admit(effectiveUID: 501) }
@@ -49,14 +87,14 @@ final class HelperConnectionGateTests: XCTestCase {
     func testSecondActiveHealthIsRejectedBeforeBindingIO() throws {
         let context = try ConnectionGateContext()
         let connection = try XCTUnwrap(context.gate.admit(effectiveUID: 501))
-        XCTAssertTrue(context.gate.beginHealth(connection: connection))
+        XCTAssertTrue(context.gate.beginRequest(connection: connection))
         let loads = context.observations.loads.withLock { $0 }
-        XCTAssertFalse(context.gate.beginHealth(connection: connection))
+        XCTAssertFalse(context.gate.beginRequest(connection: connection))
         XCTAssertEqual(context.observations.loads.withLock { $0 }, loads)
         let completed = expectation(description: "first request completed")
         context.gate.enqueueHealth(connection: connection, request: try context.request()) { _ in completed.fulfill() }
         wait(for: [completed], timeout: 2)
-        XCTAssertTrue(context.gate.beginHealth(connection: connection))
+        XCTAssertTrue(context.gate.beginRequest(connection: connection))
     }
 
     func testAuthorizedWireReplyAndTerminalFailureClosesConnectionWithoutReply() throws {
@@ -67,19 +105,19 @@ final class HelperConnectionGateTests: XCTestCase {
         let failed = try ConnectionGateContext(failClock: true)
         let doomed = try XCTUnwrap(failed.gate.admit(effectiveUID: 501))
         XCTAssertNil(try response(failed, connection: doomed))
-        XCTAssertFalse(failed.gate.beginHealth(connection: doomed))
+        XCTAssertFalse(failed.gate.beginRequest(connection: doomed))
     }
     func testDisconnectDoesNotReleaseReservedHealthCapacityBeforeWorkCompletes() throws {
         let context = try ConnectionGateContext()
         var disconnected: [UUID] = []
         for _ in 0..<16 {
             let identifier = try XCTUnwrap(context.gate.admit(effectiveUID: 501))
-            XCTAssertTrue(context.gate.beginHealth(connection: identifier))
+            XCTAssertTrue(context.gate.beginRequest(connection: identifier))
             context.gate.disconnect(identifier)
             disconnected.append(identifier)
         }
         let next = try XCTUnwrap(context.gate.admit(effectiveUID: 501))
-        XCTAssertFalse(context.gate.beginHealth(connection: next))
+        XCTAssertFalse(context.gate.beginRequest(connection: next))
         let completed = expectation(description: "disconnected work drains")
         completed.expectedFulfillmentCount = 16
         for identifier in disconnected {
@@ -89,7 +127,7 @@ final class HelperConnectionGateTests: XCTestCase {
             }
         }
         wait(for: [completed], timeout: 2)
-        XCTAssertTrue(context.gate.beginHealth(connection: next))
+        XCTAssertTrue(context.gate.beginRequest(connection: next))
     }
 
     func testConnectionCapacityIsReservedBeforeBlockedBindingIO() throws {
@@ -116,7 +154,7 @@ final class HelperConnectionGateTests: XCTestCase {
         let barrier = ConnectionGateReadBarrier(blockNext: false)
         let context = try ConnectionGateContext(barrier: barrier)
         let old = try (0..<16).map { _ in try XCTUnwrap(context.gate.admit(effectiveUID: 501)) }
-        for identifier in old { XCTAssertTrue(context.gate.beginHealth(connection: identifier)) }
+        for identifier in old { XCTAssertTrue(context.gate.beginRequest(connection: identifier)) }
         for identifier in old.dropFirst() { context.gate.disconnect(identifier) }
         let replacements = try (0..<15).map { _ in try XCTUnwrap(context.gate.admit(effectiveUID: 501)) }
         let drained = expectation(description: "reserved old work drains after IO")
@@ -125,7 +163,7 @@ final class HelperConnectionGateTests: XCTestCase {
         context.gate.enqueueHealth(connection: old[0], request: try context.request()) { _ in drained.fulfill() }
         XCTAssertEqual(barrier.started.wait(timeout: .now() + 2), .success)
         context.gate.disconnect(old[0])
-        for identifier in replacements { XCTAssertFalse(context.gate.beginHealth(connection: identifier)) }
+        for identifier in replacements { XCTAssertFalse(context.gate.beginRequest(connection: identifier)) }
         for identifier in old.dropFirst() {
             context.gate.enqueueHealth(connection: identifier, request: try context.request()) { data in
                 XCTAssertNil(data)
@@ -134,7 +172,7 @@ final class HelperConnectionGateTests: XCTestCase {
         }
         barrier.release.signal()
         wait(for: [drained], timeout: 3)
-        for identifier in replacements { XCTAssertTrue(context.gate.beginHealth(connection: identifier)) }
+        for identifier in replacements { XCTAssertTrue(context.gate.beginRequest(connection: identifier)) }
     }
 
     func testOversizedQueuedRequestReleasesStorageBeforeBindingIOAndUsesNormalReplySequence() throws {
@@ -147,14 +185,14 @@ final class HelperConnectionGateTests: XCTestCase {
         let drained = expectation(description: "both requests finish once")
         drained.expectedFulfillmentCount = 2
         drained.assertForOverFulfill = true
-        XCTAssertTrue(context.gate.beginHealth(connection: blocking))
+        XCTAssertTrue(context.gate.beginRequest(connection: blocking))
         barrier.arm()
         context.gate.enqueueHealth(connection: blocking, request: try context.request()) { data in
             firstResult.data.withLock { $0 = data }
             drained.fulfill()
         }
         XCTAssertEqual(barrier.started.wait(timeout: .now() + 2), .success)
-        XCTAssertTrue(context.gate.beginHealth(connection: oversized))
+        XCTAssertTrue(context.gate.beginRequest(connection: oversized))
         let released = DispatchSemaphore(value: 0)
         let completed = DispatchSemaphore(value: 0)
         enqueueOversizedRequest(context, connection: oversized, released: released) { data in
@@ -165,7 +203,7 @@ final class HelperConnectionGateTests: XCTestCase {
         XCTAssertEqual(released.wait(timeout: .now() + 0.5), .success,
                        "oversized storage must be released while binding IO is still blocked")
         XCTAssertEqual(completed.wait(timeout: .now() + 0.05), .timedOut)
-        XCTAssertFalse(context.gate.beginHealth(connection: oversized))
+        XCTAssertFalse(context.gate.beginRequest(connection: oversized))
         barrier.release.signal()
         wait(for: [drained], timeout: 3)
 
@@ -192,14 +230,14 @@ final class HelperConnectionGateTests: XCTestCase {
         let drained = expectation(description: "revoked work drains without replies")
         drained.expectedFulfillmentCount = 2
         drained.assertForOverFulfill = true
-        XCTAssertTrue(context.gate.beginHealth(connection: blocking))
+        XCTAssertTrue(context.gate.beginRequest(connection: blocking))
         barrier.arm()
         context.gate.enqueueHealth(connection: blocking, request: try context.request()) { data in
             XCTAssertNil(data)
             drained.fulfill()
         }
         XCTAssertEqual(barrier.started.wait(timeout: .now() + 2), .success)
-        XCTAssertTrue(context.gate.beginHealth(connection: oversized))
+        XCTAssertTrue(context.gate.beginRequest(connection: oversized))
         let released = DispatchSemaphore(value: 0)
         let completed = DispatchSemaphore(value: 0)
         enqueueOversizedRequest(context, connection: oversized, released: released) { data in
@@ -214,7 +252,7 @@ final class HelperConnectionGateTests: XCTestCase {
         barrier.release.signal()
         wait(for: [drained], timeout: 3)
         XCTAssertEqual(context.observations.revocations.withLock { $0 }, 1)
-        XCTAssertFalse(context.gate.beginHealth(connection: oversized))
+        XCTAssertFalse(context.gate.beginRequest(connection: oversized))
         XCTAssertNil(context.gate.admit(effectiveUID: 501))
     }
 
@@ -236,7 +274,7 @@ final class HelperConnectionGateTests: XCTestCase {
     }
 
     private func response(_ context: ConnectionGateContext, connection: UUID) throws -> Data? {
-        guard context.gate.beginHealth(connection: connection) else { return nil }
+        guard context.gate.beginRequest(connection: connection) else { return nil }
         let completed = expectation(description: "health completed once")
         completed.assertForOverFulfill = true
         let result = ConnectionGateResult()
@@ -254,9 +292,11 @@ private final class ConnectionGateResult: Sendable { let data = Mutex<Data?>(nil
 private final class ConnectionGateContext: Sendable {
     let observations: ConnectionGateObservations
     let gate: HelperConnectionGate
+    let files: ConfigurationStoreFixture
     let boot = UUID(uuidString: "CD966BB8-E8C7-4218-A7AF-15ECF31D8C2A")!
 
     init(failClock: Bool = false, barrier: ConnectionGateReadBarrier? = nil) throws {
+        files = try ConfigurationStoreFixture()
         let initial = try HelperTrustBinding.decode(from: bindingJSON())
         let observations = ConnectionGateObservations(binding: initial)
         self.observations = observations
@@ -271,7 +311,7 @@ private final class ConnectionGateContext: Sendable {
                 guard let value else { throw HelperTrustError.invalidBinding }
                 return value
             }
-        }, service: service, onRevoke: { observations.revocations.withLock { $0 += 1 } })
+        }, service: service, configurationService: ConfigurationService(store: files.store(), bootSessionID: boot, now: { 100 }), onRevoke: { observations.revocations.withLock { $0 += 1 } })
     }
 
     func request() throws -> Data {

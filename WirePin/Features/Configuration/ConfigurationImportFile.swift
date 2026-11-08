@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import WirePinCore
 
 
 enum ConfigurationImportFileError: Error, Equatable, Sendable {
@@ -12,6 +13,16 @@ enum ConfigurationImportFileError: Error, Equatable, Sendable {
 struct ConfigurationImportFile: Sendable {
     let source: Data
     let suggestedName: String
+
+    static func isSystemConfiguration(_ url: URL) -> Bool {
+        guard url.isFileURL else { return false }
+        let accessing = url.startAccessingSecurityScopedResource()
+        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+        let path = url.standardizedFileURL.resolvingSymlinksInPath().path
+        return ["/etc/wireguard", "/private/etc/wireguard"].contains {
+            path == $0 || path.hasPrefix($0 + "/")
+        }
+    }
 
     static func read(_ url: URL) throws -> ConfigurationImportFile {
         try Task.checkCancellation()

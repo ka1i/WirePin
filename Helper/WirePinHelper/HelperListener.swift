@@ -3,11 +3,11 @@ import Synchronization
 import os
 import WirePinCore
 
-/// Counts admission before any blocking binding read or queued health work.
+/// Counts admission before any blocking binding read or queued requests.
 final class HelperConnectionGate: Sendable {
     static let maximumConnections = 16
-    static let maximumPendingHealthCalls = 16
-    private enum HealthWork: Sendable {
+    static let maximumPendingRequests = 16
+    private enum RequestData: Sendable {
         case request(Data)
         case oversized
 
@@ -18,20 +18,22 @@ final class HelperConnectionGate: Sendable {
     private struct State {
         var stopped = false
         var connections: Set<UUID> = []
-        var pendingHealth: Set<UUID> = []
+        var pendingRequests: Set<UUID> = []
     }
     private let state = Mutex(State())
-    private let io = DispatchQueue(label: "com.ixayda.WirePin.helper.binding")
+    private let io = DispatchQueue(label: "com.ixayda.WirePin.helper.requests")
     private let binding: HelperTrustBinding
     private let loadBinding: @Sendable () throws -> HelperTrustBinding
     private let service: HealthService
+    private let configurationService: ConfigurationService
     private let onRevoke: @Sendable () -> Void
 
     init(binding: HelperTrustBinding, loadBinding: @escaping @Sendable () throws -> HelperTrustBinding,
-         service: HealthService, onRevoke: @escaping @Sendable () -> Void) {
+         service: HealthService, configurationService: ConfigurationService, onRevoke: @escaping @Sendable () -> Void) {
         self.binding = binding
         self.loadBinding = loadBinding
         self.service = service
+        self.configurationService = configurationService
         self.onRevoke = onRevoke
     }
 
@@ -52,26 +54,49 @@ final class HelperConnectionGate: Sendable {
 
     func disconnect(_ identifier: UUID) { state.withLock { _ = $0.connections.remove(identifier) } }
 
-    func beginHealth(connection: UUID) -> Bool {
+    func beginRequest(connection: UUID) -> Bool {
         state.withLock { state in
             guard !state.stopped, state.connections.contains(connection),
-                  !state.pendingHealth.contains(connection),
-                  state.pendingHealth.count < Self.maximumPendingHealthCalls else { return false }
-            state.pendingHealth.insert(connection)
+                  !state.pendingRequests.contains(connection),
+                  state.pendingRequests.count < Self.maximumPendingRequests else { return false }
+            state.pendingRequests.insert(connection)
             return true
         }
     }
 
-    private func finishHealth(connection: UUID) {
-        state.withLock { _ = $0.pendingHealth.remove(connection) }
+    private func finishRequest(connection: UUID) {
+        state.withLock { _ = $0.pendingRequests.remove(connection) }
     }
 
     func enqueueHealth(connection: UUID, request: Data, completion: @escaping @Sendable (Data?) -> Void) {
-        let work = HealthWork(request)
+        let work = RequestData(request)
         io.async { [self] in
             let response = verifiedHealth(connection: connection, work: work)
-            finishHealth(connection: connection)
+            finishRequest(connection: connection)
             completion(response)
+        }
+    }
+
+    func enqueueConfiguration(connection: UUID, request: Data, completion: @escaping @Sendable (Data?) -> Void) {
+        let work = RequestData(request)
+        io.async { [self] in
+            guard isConnected(connection), verifyBinding(), isConnected(connection) else {
+                finishRequest(connection: connection); completion(nil); return
+            }
+            do {
+                let response: Data
+                switch work {
+                case .request(let data):
+                    response = try configurationService.handle(data) { [self] in
+                        guard isConnected(connection), verifyBinding(), isConnected(connection) else {
+                            throw ConfigurationFailureCode.unauthorized
+                        }
+                    }
+                case .oversized: response = try configurationService.rejectOversizedRequest()
+                }
+                finishRequest(connection: connection)
+                completion(response)
+            } catch { disconnect(connection); finishRequest(connection: connection); completion(nil) }
         }
     }
 
@@ -79,7 +104,7 @@ final class HelperConnectionGate: Sendable {
         state.withLock { !$0.stopped && $0.connections.contains(identifier) }
     }
 
-    private func verifiedHealth(connection: UUID, work: HealthWork) -> Data? {
+    private func verifiedHealth(connection: UUID, work: RequestData) -> Data? {
         guard isConnected(connection), verifyBinding(), isConnected(connection) else { return nil }
         do {
             switch work {
@@ -126,13 +151,13 @@ final class HelperListener: NSObject, NSXPCListenerDelegate, Sendable {
 
     init(listener: NSXPCListener, binding: HelperTrustBinding,
          loadBinding: @escaping @Sendable () throws -> HelperTrustBinding,
-         service: HealthService, onStop: @escaping @Sendable () -> Void) throws {
+         service: HealthService, configurationService: ConfigurationService, onStop: @escaping @Sendable () -> Void) throws {
         state = OSAllocatedUnfairLock(uncheckedState: State(listener: listener))
         requirement = try binding.app.requirementString()
         managedUID = binding.managedUID
         self.onStop = onStop
         super.init()
-        let gate = HelperConnectionGate(binding: binding, loadBinding: loadBinding, service: service,
+        let gate = HelperConnectionGate(binding: binding, loadBinding: loadBinding, service: service, configurationService: configurationService,
                                         onRevoke: { [weak self] in self?.stop() })
         state.withLockUnchecked { $0.gate = gate }
         listener.setConnectionCodeSigningRequirement(requirement)
@@ -163,7 +188,7 @@ final class HelperListener: NSObject, NSXPCListenerDelegate, Sendable {
         }
         connection.setCodeSigningRequirement(requirement)
         connection.exportedInterface = NSXPCInterface(with: HelperXPCProtocol.self)
-        connection.exportedObject = HelperHealthEndpoint(owner: self, identifier: identifier)
+        connection.exportedObject = HelperEndpoint(owner: self, identifier: identifier)
         connection.invalidationHandler = { [weak self] in self?.disconnect(identifier) }
         connection.interruptionHandler = { [weak self] in self?.close(identifier) }
         return state.withLockUnchecked { state in
@@ -174,19 +199,21 @@ final class HelperListener: NSObject, NSXPCListenerDelegate, Sendable {
         }
     }
 
-    fileprivate func health(connection identifier: UUID, request: Data, reply: @escaping @Sendable (Data) -> Void) {
+    fileprivate func handle(connection identifier: UUID, request: Data, configuration: Bool, reply: @escaping @Sendable (Data) -> Void) {
         let authorized = state.withLockUnchecked { state in
             guard !state.stopped, let connection = state.connections[identifier] else { return false }
             return connection.effectiveUserIdentifier == managedUID
         }
         let gate = state.withLockUnchecked { $0.gate! }
-        guard authorized, gate.beginHealth(connection: identifier) else { close(identifier); return }
-        gate.enqueueHealth(connection: identifier, request: request) { [weak self] response in
+        guard authorized, gate.beginRequest(connection: identifier) else { close(identifier); return }
+        let completion: @Sendable (Data?) -> Void = { [weak self] response in
             guard let self else { return }
             guard let response else { self.close(identifier); return }
             let active = self.state.withLockUnchecked { !$0.stopped && $0.connections[identifier] != nil }
             if active { reply(response) }
         }
+        if configuration { gate.enqueueConfiguration(connection: identifier, request: request, completion: completion) }
+        else { gate.enqueueHealth(connection: identifier, request: request, completion: completion) }
     }
 
     private func close(_ identifier: UUID) {
@@ -205,11 +232,14 @@ final class HelperListener: NSObject, NSXPCListenerDelegate, Sendable {
     }
 }
 
-private final class HelperHealthEndpoint: NSObject, HelperXPCProtocol, Sendable {
+private final class HelperEndpoint: NSObject, HelperXPCProtocol, Sendable {
     private let owner: HelperListener
     private let identifier: UUID
     init(owner: HelperListener, identifier: UUID) { self.owner = owner; self.identifier = identifier }
+    func configuration(_ request: Data, withReply reply: @escaping @Sendable (Data) -> Void) {
+        owner.handle(connection: identifier, request: request, configuration: true, reply: reply)
+    }
     func health(_ request: Data, withReply reply: @escaping @Sendable (Data) -> Void) {
-        owner.health(connection: identifier, request: request, reply: reply)
+        owner.handle(connection: identifier, request: request, configuration: false, reply: reply)
     }
 }

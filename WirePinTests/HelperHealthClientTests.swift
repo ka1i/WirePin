@@ -29,7 +29,7 @@ struct HelperHealthClientTests {
     @Test func busyDoesNotSendOrReplaceThePendingRequest() async throws {
         let fixture = HelperClientFixture()
         let (task, connection, sent) = await fixture.begin()
-        await #expect(throws: HelperHealthClientError.busy) { try await fixture.client.checkHealth() }
+        await #expect(throws: HelperClientError.busy) { try await fixture.client.checkHealth() }
         #expect(connection.snapshot.sendCount == 1)
         try await connection.reply(sent.requestID)
         _ = try await task.value
@@ -42,8 +42,8 @@ struct HelperHealthClientTests {
         _ = await fixture.clock.sleepStarted.next()
         await fixture.client.close()
         await fixture.client.close()
-        await #expect(throws: HelperHealthClientError.closed) { try await task.value }
-        await #expect(throws: HelperHealthClientError.closed) { try await fixture.client.checkHealth() }
+        await #expect(throws: HelperClientError.closed) { try await task.value }
+        await #expect(throws: HelperClientError.closed) { try await fixture.client.checkHealth() }
         await fixture.clock.sleepCancelled.next()
         #expect(connection.snapshot.invalidated)
         #expect(fixture.clock.activeSleeps == 0)
@@ -57,7 +57,7 @@ struct HelperHealthClientTests {
         let fixture = HelperClientFixture()
         let (task, connection, sent) = await fixture.begin()
         try await connection.reply(sent.requestID, outcome: .failure(code))
-        await #expect(throws: HelperHealthClientError.remoteFailure(code)) { try await task.value }
+        await #expect(throws: HelperClientError.remoteFailure(code)) { try await task.value }
         await fixture.client.close()
     }
 
@@ -81,7 +81,7 @@ struct HelperHealthClientTests {
         default: break
         }
         await connection.emit(.reply(requestID: sent.requestID, data: data, effectiveUID: 0))
-        await #expect(throws: HelperHealthClientError.invalidReply) { try await task.value }
+        await #expect(throws: HelperClientError.invalidReply) { try await task.value }
         #expect(connection.snapshot.invalidated)
         await fixture.client.close()
     }
@@ -92,7 +92,7 @@ struct HelperHealthClientTests {
         let (task, connection, sent) = await fixture.begin()
         if success { try await connection.reply(sent.requestID, uid: 501) }
         else { await connection.emit(.reply(requestID: sent.requestID, data: Data("garbage".utf8), effectiveUID: 501)) }
-        await #expect(throws: HelperHealthClientError.peerRejected) { try await task.value }
+        await #expect(throws: HelperClientError.peerRejected) { try await task.value }
         #expect(connection.snapshot.invalidated)
         await fixture.client.close()
     }
@@ -102,7 +102,7 @@ struct HelperHealthClientTests {
         let fixture = HelperClientFixture()
         let (task, connection, sent) = await fixture.begin()
         await connection.emit(.fault(requestID: sent.requestID, fault))
-        let expected: HelperHealthClientError = switch fault {
+        let expected: HelperClientError = switch fault {
         case .peerRejected: .peerRejected
         case .connectionInterrupted: .connectionInterrupted
         case .connectionInvalidated: .connectionInvalidated
@@ -121,7 +121,7 @@ struct HelperHealthClientTests {
         fixture.clock.set(100 + elapsed)
         try await connection.reply(sent.requestID)
         if elapsed < 35_000_000_000 { _ = try await task.value }
-        else { await #expect(throws: HelperHealthClientError.timedOut) { try await task.value } }
+        else { await #expect(throws: HelperClientError.timedOut) { try await task.value } }
         await fixture.client.close()
     }
 
@@ -131,7 +131,7 @@ struct HelperHealthClientTests {
         _ = await fixture.clock.sleepStarted.next()
         fixture.clock.set(60_000_000_100)
         fixture.clock.fire()
-        await #expect(throws: HelperHealthClientError.timedOut) { try await task.value }
+        await #expect(throws: HelperClientError.timedOut) { try await task.value }
         #expect(connection.snapshot.invalidated)
         try await connection.reply(sent.requestID)
         await fixture.client.close()
@@ -143,7 +143,7 @@ struct HelperHealthClientTests {
         let (task, connection, sent) = await fixture.begin()
         if changedBoot { fixture.clock.set(101, boot: UUID()) } else { fixture.clock.fail() }
         try await connection.reply(sent.requestID)
-        await #expect(throws: HelperHealthClientError.clockFailure) { try await task.value }
+        await #expect(throws: HelperClientError.clockFailure) { try await task.value }
         #expect(connection.snapshot.invalidated)
         await fixture.client.close()
     }
@@ -152,7 +152,7 @@ struct HelperHealthClientTests {
     func deadlineOverflowFailsBeforeCreatingConnection(now: UInt64) async throws {
         let fixture = HelperClientFixture()
         fixture.clock.set(now)
-        await #expect(throws: HelperHealthClientError.clockFailure) { try await fixture.client.checkHealth() }
+        await #expect(throws: HelperClientError.clockFailure) { try await fixture.client.checkHealth() }
         #expect(fixture.clock.activeSleeps == 0)
         #expect(fixture.createdCount == 0)
         await fixture.client.close()
@@ -220,7 +220,7 @@ struct HelperHealthClientTests {
         let next = await connection.sent.next()
         try await connection.reply(next.requestID, sequence: kind == "regression" ? 3 : 4,
                                    instance: kind == "instance" ? UUID() : HelperClientFixture.instance)
-        await #expect(throws: HelperHealthClientError.invalidReply) { try await nextTask.value }
+        await #expect(throws: HelperClientError.invalidReply) { try await nextTask.value }
         #expect(connection.snapshot.invalidated)
         await fixture.client.close()
     }
@@ -230,13 +230,13 @@ struct HelperHealthClientTests {
         let fixture = HelperClientFixture()
         let (firstTask, connection, first) = await fixture.begin()
         try await connection.reply(first.requestID, sequence: 10, outcome: .failure(.capacityExceeded))
-        await #expect(throws: HelperHealthClientError.remoteFailure(.capacityExceeded)) { try await firstTask.value }
+        await #expect(throws: HelperClientError.remoteFailure(.capacityExceeded)) { try await firstTask.value }
         let nextTask = Task { try await fixture.client.checkHealth() }
         let next = await connection.sent.next()
         try await connection.reply(next.requestID, sequence: kind == "regression" ? 9 : 11,
                                    instance: kind == "instance" ? UUID() : HelperClientFixture.instance)
         if kind == "forward" { #expect(try await nextTask.value.sequence == 11) }
-        else { await #expect(throws: HelperHealthClientError.invalidReply) { try await nextTask.value } }
+        else { await #expect(throws: HelperClientError.invalidReply) { try await nextTask.value } }
         await fixture.client.close()
     }
 
@@ -251,7 +251,7 @@ struct HelperHealthClientTests {
         try await connection.reply(next.requestID, sequence: changedInstance ? 1 : 9,
                                    instance: changedInstance ? UUID() : HelperClientFixture.instance,
                                    outcome: .failure(.capacityExceeded))
-        await #expect(throws: HelperHealthClientError.invalidReply) { try await nextTask.value }
+        await #expect(throws: HelperClientError.invalidReply) { try await nextTask.value }
         #expect(connection.snapshot.invalidated)
         await fixture.client.close()
     }
@@ -262,7 +262,7 @@ struct HelperHealthClientTests {
             activationError: stage == "activate" ? .peerRejected : nil,
             sendError: stage == "send" ? .transportFailure : nil)
         let task = Task { try await fixture.client.checkHealth() }
-        let expected: HelperHealthClientError = stage == "activate" ? .peerRejected : .transportFailure
+        let expected: HelperClientError = stage == "activate" ? .peerRejected : .transportFailure
         await #expect(throws: expected) { try await task.value }
         if stage != "factory" {
             let connection = await fixture.connections.next()
@@ -305,14 +305,14 @@ struct HelperHealthClientTests {
             _ = try await task.value
         case "fault":
             await connection.emit(.fault(requestID: sent.requestID, .transportFailure))
-            await #expect(throws: HelperHealthClientError.transportFailure) { try await task.value }
+            await #expect(throws: HelperClientError.transportFailure) { try await task.value }
         case "cancel":
             task.cancel()
             await #expect(throws: CancellationError.self) { try await task.value }
         default:
             fixture.clock.set(35_000_000_100)
             fixture.clock.fire()
-            await #expect(throws: HelperHealthClientError.timedOut) { try await task.value }
+            await #expect(throws: HelperClientError.timedOut) { try await task.value }
         }
         task.cancel()
         try await connection.reply(sent.requestID)
@@ -331,7 +331,7 @@ struct HelperHealthClientTests {
         if changedBoot { fixture.clock.set(35_000_000_100, boot: UUID()) }
         else { fixture.clock.fail() }
         fixture.clock.fire()
-        await #expect(throws: HelperHealthClientError.clockFailure) { try await task.value }
+        await #expect(throws: HelperClientError.clockFailure) { try await task.value }
         #expect(connection.snapshot.invalidated)
         await fixture.client.close()
     }
@@ -339,7 +339,7 @@ struct HelperHealthClientTests {
     @Test func failedInitialClockDoesNotCreateTransport() async throws {
         let fixture = HelperClientFixture()
         fixture.clock.fail()
-        await #expect(throws: HelperHealthClientError.clockFailure) { try await fixture.client.checkHealth() }
+        await #expect(throws: HelperClientError.clockFailure) { try await fixture.client.checkHealth() }
         #expect(fixture.createdCount == 0)
         await fixture.client.close()
     }
@@ -362,7 +362,7 @@ struct HelperHealthClientTests {
         let (task, connection, _) = await fixture.begin()
         _ = await fixture.clock.sleepStarted.next()
         fixture.clock.failSleep()
-        await #expect(throws: HelperHealthClientError.clockFailure) { try await task.value }
+        await #expect(throws: HelperClientError.clockFailure) { try await task.value }
         #expect(connection.snapshot.invalidated)
         #expect(fixture.clock.activeSleeps == 0)
         await fixture.client.close()
@@ -373,7 +373,7 @@ struct HelperHealthClientTests {
         let (task, connection, _) = await fixture.begin()
         _ = await fixture.clock.sleepStarted.next()
         fixture.clock.fire()
-        await #expect(throws: HelperHealthClientError.clockFailure) { try await task.value }
+        await #expect(throws: HelperClientError.clockFailure) { try await task.value }
         #expect(connection.snapshot.invalidated)
         await fixture.client.close()
     }
@@ -409,7 +409,7 @@ struct HelperHealthClientTests {
         #expect(try clock.now().continuousNanoseconds >= shortDeadline.continuousNanoseconds)
         let expired = RequestDeadline(bootSessionID: first.bootSessionID, continuousNanoseconds: 0)
         try await clock.sleep(until: expired)
-        await #expect(throws: HelperHealthClientError.clockFailure) {
+        await #expect(throws: HelperClientError.clockFailure) {
             try await clock.sleep(until: RequestDeadline(bootSessionID: UUID(), continuousNanoseconds: 0))
         }
     }

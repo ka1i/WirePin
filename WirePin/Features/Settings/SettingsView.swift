@@ -3,7 +3,8 @@ import SwiftUI
 
 struct SettingsView: View {
     @State private var tools = HomebrewToolsModel()
-    @State private var helper = HelperModel()
+    let helper: HelperModel
+    let configurations: ConfigurationWorkspaceModel
     @Environment(\.scenePhase) private var scenePhase
     @State private var loginItem = LoginItemSettings()
     @AppStorage(MenuAppearancePreference.focusRingKey) private var showsKeyboardFocusRing = false
@@ -27,11 +28,7 @@ struct SettingsView: View {
                     setting("显示菜单键盘焦点环", detail: "仅影响菜单栏窗口；主窗口始终保留系统键盘焦点提示。",
                             isOn: $showsKeyboardFocusRing, identifier: "settings.menuFocusRing")
                 }
-                SectionCard(title: "配置") {
-                    SettingsControlRow(title: "WireGuard 配置", detail: "配置导入尚未接入助手，暂时无法写入 /etc/wireguard。") {
-                        Button("导入配置…") {}.disabled(true)
-                    }
-                }
+                ConfigurationImportSection(model: configurations, health: helper.health)
                 EnvironmentSettingsSection(tools: tools, helper: helper.health)
                 AdvancedSettingsSection(installation: helper)
             }

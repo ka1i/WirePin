@@ -28,7 +28,7 @@ struct HelperHealthModelTests {
         let calls = Mutex(0)
         let model = HelperHealthModel(now: { clock.now }) {
             calls.withLock { $0 += 1 }
-            throw HelperHealthClientError.timedOut
+            throw HelperClientError.timedOut
         }
         await model.refreshAutomatically()
         for expected in 2...4 {
@@ -74,7 +74,7 @@ struct HelperHealthModelTests {
         let initial = Task { await model.refreshAutomatically() }
         let first = try #require(await requests.next())
         #expect(model.showsCheckProgress)
-        if previouslyFailed { first.resume(throwing: HelperHealthClientError.timedOut) }
+        if previouslyFailed { first.resume(throwing: HelperClientError.timedOut) }
         else { first.resume(returning: Self.observation()) }
         await initial.value
         let previousState = model.displayState
@@ -167,7 +167,7 @@ struct HelperHealthModelTests {
         let calls = Mutex(0)
         let model = HelperHealthModel {
             calls.withLock { $0 += 1 }
-            throw HelperHealthClientError.transportFailure
+            throw HelperClientError.transportFailure
         }
         for _ in 0..<8 { await model.refresh() }
         #expect(calls.withLock { $0 } == 4)
@@ -178,7 +178,7 @@ struct HelperHealthModelTests {
         let calls = Mutex(0)
         let model = HelperHealthModel {
             calls.withLock { $0 += 1 }
-            throw HelperHealthClientError.transportFailure
+            throw HelperClientError.transportFailure
         }
         for _ in 0..<4 { await model.refresh() }
         await model.recheck()
@@ -191,7 +191,7 @@ struct HelperHealthModelTests {
         let calls = Mutex(0)
         let model = HelperHealthModel {
             let count = calls.withLock { $0 += 1; return $0 }
-            guard count.isMultiple(of: 4) else { throw HelperHealthClientError.transportFailure }
+            guard count.isMultiple(of: 4) else { throw HelperClientError.transportFailure }
             return HelperHealthObservation(requestID: UUID(), serviceInstanceID: UUID(), sequence: 1,
                 observedAt: ContinuousInstant(bootSessionID: UUID(), continuousNanoseconds: 1))
         }
@@ -205,7 +205,7 @@ struct HelperHealthModelTests {
         let model = HelperHealthModel {
             let count = calls.withLock { $0 += 1; return $0 }
             if count <= 3 { throw CancellationError() }
-            throw HelperHealthClientError.transportFailure
+            throw HelperClientError.transportFailure
         }
         for _ in 0..<8 { await model.refresh() }
         #expect(calls.withLock { $0 } == 7)
@@ -243,8 +243,8 @@ struct HelperHealthModelTests {
         #expect(model.state == .responding)
     }
 
-    @Test(arguments: [HelperHealthClientError.peerRejected, .invalidReply, .connectionInvalidated, .timedOut])
-    func failureNeverClaimsMissingOrAvailableService(_ error: HelperHealthClientError) async {
+    @Test(arguments: [HelperClientError.peerRejected, .invalidReply, .connectionInvalidated, .timedOut])
+    func failureNeverClaimsMissingOrAvailableService(_ error: HelperClientError) async {
         let model = HelperHealthModel { throw error }
         await model.refresh()
         #expect(model.state == .failed(error))
@@ -320,7 +320,7 @@ private actor HealthCancellationProbe {
             defer { pending = false }
             try await Task.sleep(for: .seconds(2))
         }
-        if pending { throw HelperHealthClientError.busy }
+        if pending { throw HelperClientError.busy }
         return HelperHealthObservation(requestID: UUID(), serviceInstanceID: UUID(), sequence: 1,
             observedAt: ContinuousInstant(bootSessionID: UUID(), continuousNanoseconds: 1))
     }

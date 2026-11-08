@@ -20,13 +20,33 @@ public enum ConfigurationParser {
             throw ConfigurationParseError(.invalidEncoding, at: .document)
         }
         let body = text.first == "\u{feff}" ? text.dropFirst() : text[...]
-        let lines = body.split(omittingEmptySubsequences: false) { $0 == "\r\n" || $0 == "\n" || $0 == "\r" }
-        if let index = lines.firstIndex(where: { $0.contains("\0") }) {
-            throw ConfigurationParseError(.containsNUL, at: .line(index + 1))
-        }
+        let lines = try physicalLines(in: body)
         var scanner = ConfigurationScanner(collectingLocations: collectingLocations)
         let configuration = try scanner.parse(lines)
         return (configuration, scanner.locations)
+    }
+
+    private static func physicalLines(in text: Substring) throws -> [Substring] {
+        let bytes = text.utf8
+        var lines: [Substring] = []
+        var start = bytes.startIndex
+        var cursor = start
+        while cursor != bytes.endIndex {
+            let byte = bytes[cursor]
+            guard byte != 0 else { throw ConfigurationParseError(.containsNUL, at: .line(lines.count + 1)) }
+            if byte == 10 || byte == 13 {
+                lines.append(text[start..<cursor])
+                cursor = bytes.index(after: cursor)
+                if byte == 13, cursor != bytes.endIndex, bytes[cursor] == 10 {
+                    cursor = bytes.index(after: cursor)
+                }
+                start = cursor
+            } else {
+                cursor = bytes.index(after: cursor)
+            }
+        }
+        lines.append(text[start..<cursor])
+        return lines
     }
 }
 
@@ -170,6 +190,8 @@ private final class InterfaceDraft {
     var dns: [IPAddress] = []
     var listenPort: UInt16?
     var mtu: UInt16?
+    private var parsedAddresses: [Substring: InterfaceAddress] = [:]
+    private var parsedDNS: [Substring: IPAddress] = [:]
 
     init(headerLine: Int) { self.headerLine = headerLine }
 
@@ -177,8 +199,8 @@ private final class InterfaceDraft {
         switch field {
         case .privateKey:
             privateKey = try WireGuardPrivateKey(base64Encoded: String(value)); privateKeyLine = line
-        case .address: addresses += try list(value).map { try InterfaceAddress(String($0)) }
-        case .dns: dns += try list(value).map { try IPAddress(String($0)) }
+        case .address: addresses += try parsedList(value, cache: &parsedAddresses, parse: InterfaceAddress.init)
+        case .dns: dns += try parsedList(value, cache: &parsedDNS, parse: IPAddress.init)
         case .listenPort: listenPort = try integer(value, field: field)
         case .mtu: mtu = try integer(value, field: field)
         default: preconditionFailure("Field does not belong to Interface")
@@ -195,6 +217,7 @@ private final class PeerDraft {
     var networks: [LocatedNetwork] = []
     var endpoint: WireGuardEndpoint?
     var persistentKeepalive: UInt16?
+    private var parsedNetworks: [Substring: IPNetworkPrefix] = [:]
 
     init(headerLine: Int, index: Int) {
         self.headerLine = headerLine
@@ -206,7 +229,9 @@ private final class PeerDraft {
         case .publicKey:
             publicKey = try WireGuardPublicKey(base64Encoded: String(value)); publicKeyLine = line
         case .presharedKey: presharedKey = try WireGuardPresharedKey(base64Encoded: String(value))
-        case .allowedIPs: networks += try list(value).map { LocatedNetwork(value: try IPNetworkPrefix(String($0)), line: line) }
+        case .allowedIPs:
+            networks += try parsedList(value, cache: &parsedNetworks, parse: IPNetworkPrefix.init)
+                .map { LocatedNetwork(value: $0, line: line) }
         case .endpoint: endpoint = try WireGuardEndpoint(String(value))
         case .persistentKeepalive: persistentKeepalive = try integer(value, field: field)
         default: preconditionFailure("Field does not belong to Peer")
@@ -238,6 +263,18 @@ private func list(_ value: Substring) throws -> [Substring] {
     let items = value.split(separator: ",", omittingEmptySubsequences: false).map(trimmed)
     guard items.allSatisfy({ !$0.isEmpty }) else { throw FieldValueError.invalidValue }
     return items
+}
+
+/// List values are immutable. Reuse conversions within a section while preserving
+/// every occurrence and its source order; the input byte limit bounds this cache.
+private func parsedList<Value>(_ source: Substring, cache: inout [Substring: Value],
+                               parse: (String) throws -> Value) throws -> [Value] {
+    try list(source).map { token in
+        if let value = cache[token] { return value }
+        let value = try parse(String(token))
+        cache[token] = value
+        return value
+    }
 }
 
 private func integer(_ value: Substring, field: ConfigurationParseError.Field) throws -> UInt16 {

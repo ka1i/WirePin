@@ -39,7 +39,7 @@ import Testing
     @Test func versionRequiresMajorAllowsMissingMinorAndRejectsUnknownMajor() throws {
         var object = requestJSON()
         object["version"] = ["major": 1]
-        #expect(try HealthCodec.decodeRequest(data(object)).version == .current)
+        #expect(try HealthCodec.decodeRequest(data(object)).version == (try ProtocolVersion(major: 1, minor: 0)))
         object["version"] = ["minor": 0]
         #expect(throws: HelperProtocolError.invalidRequest) { try HealthCodec.decodeRequest(data(object)) }
         object["version"] = ["major": 2]

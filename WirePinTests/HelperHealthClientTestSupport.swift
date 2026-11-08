@@ -46,7 +46,7 @@ final class ManualHelperClock: HelperClientClock, Sendable {
     var activeSleeps: Int { state.withLock { $0.waiters.count } }
     func now() throws -> ContinuousInstant {
         try state.withLock { state in
-            if state.fails { throw HelperHealthClientError.clockFailure }
+            if state.fails { throw HelperClientError.clockFailure }
             return state.instant
         }
     }
@@ -81,7 +81,7 @@ final class ManualHelperClock: HelperClientClock, Sendable {
             state.waiters.removeAll()
             return values
         }
-        for waiter in waiters { waiter.continuation.resume(throwing: HelperHealthClientError.clockFailure) }
+        for waiter in waiters { waiter.continuation.resume(throwing: HelperClientError.clockFailure) }
     }
     func fire() {
         let waiters = state.withLock { state in
@@ -93,17 +93,17 @@ final class ManualHelperClock: HelperClientClock, Sendable {
     }
 }
 
-final class FakeHelperTransport: HelperHealthTransport, Sendable {
+final class FakeHelperTransport: HelperTransport, Sendable {
     struct Sent: Sendable { let data: Data; let requestID: UUID }
     struct State { var active = false; var invalidated = false; var sendCount = 0; var activationCount = 0 }
     let sink: @Sendable (HelperTransportEvent) async -> Void
     let sent = HelperTestMailbox<Sent>()
     private let state = Mutex(State())
-    let activationError: HelperHealthClientError?
-    let sendError: HelperHealthClientError?
+    let activationError: HelperClientError?
+    let sendError: HelperClientError?
     var snapshot: State { state.withLock { $0 } }
     init(sink: @escaping @Sendable (HelperTransportEvent) async -> Void,
-         activationError: HelperHealthClientError? = nil, sendError: HelperHealthClientError? = nil) {
+         activationError: HelperClientError? = nil, sendError: HelperClientError? = nil) {
         self.activationError = activationError
         self.sendError = sendError
         self.sink = sink
@@ -112,7 +112,7 @@ final class FakeHelperTransport: HelperHealthTransport, Sendable {
         state.withLock { $0.active = true; $0.activationCount += 1 }
         if let activationError { throw activationError }
     }
-    func sendHealth(_ data: Data, requestID: UUID) throws {
+    func send(_ data: Data, requestID: UUID) throws {
         state.withLock { $0.sendCount += 1 }
         sent.send(Sent(data: data, requestID: requestID))
         if let sendError { throw sendError }
@@ -141,8 +141,8 @@ final class HelperClientFixture: Sendable {
     let client: HelperHealthClient
     private let creationCount = HelperTestCounter()
     var createdCount: Int { creationCount.value }
-    init(factoryError: HelperHealthClientError? = nil, activationError: HelperHealthClientError? = nil,
-         sendError: HelperHealthClientError? = nil, makeRequestID: @escaping @Sendable () -> UUID = { UUID() }) {
+    init(factoryError: HelperClientError? = nil, activationError: HelperClientError? = nil,
+         sendError: HelperClientError? = nil, makeRequestID: @escaping @Sendable () -> UUID = { UUID() }) {
         let connections = self.connections
         let creationCount = self.creationCount
         client = HelperHealthClient(clock: clock, makeRequestID: makeRequestID) { sink in

@@ -26,11 +26,11 @@ struct HelperXPCTransportTests {
     @Test func rejectsAppIdentityBeforeCreatingChannel() throws {
         let boundary = HelperXPCBoundarySpy(channel: ControlledHelperXPCChannel())
         let app = try ExactCodeIdentity(signingIdentifier: "com.ixayda.WirePin", cdhash: String(repeating: "1", count: 40))
-        #expect(throws: HelperHealthClientError.peerRejected) {
+        #expect(throws: HelperClientError.peerRejected) {
             _ = try HelperXPCTransport.makeFactory(expectedHelper: app, makeChannel: boundary.build)
         }
         #expect(boundary.configurations.isEmpty)
-        #expect(throws: HelperHealthClientError.peerRejected) { _ = try HelperHealthClient(expectedHelper: app) }
+        #expect(throws: HelperClientError.peerRejected) { _ = try HelperHealthClient(expectedHelper: app) }
     }
 
     @Test func clientCreatesAndActivatesChannelOnlyOnFirstRequest() async throws {
@@ -53,8 +53,8 @@ struct HelperXPCTransportTests {
 
     @Test func refusesSendBeforeActivation() throws {
         let fixture = try Fixture()
-        #expect(throws: HelperHealthClientError.transportFailure) {
-            try fixture.transport.sendHealth(Data(), requestID: UUID())
+        #expect(throws: HelperClientError.transportFailure) {
+            try fixture.transport.send(Data(), requestID: UUID())
         }
         #expect(fixture.channel.snapshot.sent.isEmpty)
     }
@@ -64,7 +64,7 @@ struct HelperXPCTransportTests {
         let fixture = try Fixture(uid: uid)
         let requestID = UUID()
         try fixture.transport.activate()
-        try fixture.transport.sendHealth(Data([7]), requestID: requestID)
+        try fixture.transport.send(Data([7]), requestID: requestID)
         let failure = HealthReply(requestID: requestID, serviceInstanceID: UUID(), sequence: 1,
                                   outcome: .failure(.invalidRequest))
         let bytes = try HealthCodec.encodeReply(failure)
@@ -85,7 +85,7 @@ struct HelperXPCTransportTests {
         let fixture = try Fixture()
         let requestID = UUID()
         try fixture.transport.activate()
-        try fixture.transport.sendHealth(Data(), requestID: requestID)
+        try fixture.transport.send(Data(), requestID: requestID)
         fixture.channel.deliverReply(Data(repeating: 42, count: size))
         let event = await fixture.events.next()
         if size == 1_048_576 {
@@ -101,7 +101,7 @@ struct HelperXPCTransportTests {
         let fixture = try Fixture(uid: 502)
         let requestID = UUID()
         try fixture.transport.activate()
-        try fixture.transport.sendHealth(Data(), requestID: requestID)
+        try fixture.transport.send(Data(), requestID: requestID)
         fixture.channel.deliverReply(Data(count: 1_048_577))
         expectFault(await fixture.events.next(), .peerRejected, requestID: requestID)
     }
@@ -111,7 +111,7 @@ struct HelperXPCTransportTests {
         let replacement = try Fixture(uid: 0)
         let id = UUID()
         try original.transport.activate()
-        try original.transport.sendHealth(Data(), requestID: id)
+        try original.transport.send(Data(), requestID: id)
         try replacement.transport.activate()
         original.channel.deliverReply(Data())
         expectFault(await original.events.next(), .peerRejected, requestID: id)
@@ -123,7 +123,7 @@ struct HelperXPCTransportTests {
         let fixture = try Fixture()
         let id = UUID()
         try fixture.transport.activate()
-        try fixture.transport.sendHealth(Data(), requestID: id)
+        try fixture.transport.send(Data(), requestID: id)
         fixture.channel.deliverError(NSError(domain: "private-peer-details", code: 999,
                                              userInfo: [NSLocalizedDescriptionKey: "must not escape"]))
         expectFault(await fixture.events.next(), .transportFailure, requestID: id)
@@ -132,8 +132,8 @@ struct HelperXPCTransportTests {
     @Test func wrongProxyTypeThrowsFixedTransportFailure() throws {
         let fixture = try Fixture(hasHealthProxy: false)
         try fixture.transport.activate()
-        #expect(throws: HelperHealthClientError.transportFailure) {
-            try fixture.transport.sendHealth(Data(), requestID: UUID())
+        #expect(throws: HelperClientError.transportFailure) {
+            try fixture.transport.send(Data(), requestID: UUID())
         }
     }
 
@@ -156,7 +156,7 @@ struct HelperXPCTransportTests {
         let fixture = try Fixture()
         let id = UUID()
         try fixture.transport.activate()
-        try fixture.transport.sendHealth(Data(), requestID: id)
+        try fixture.transport.send(Data(), requestID: id)
         fixture.channel.deliverError(NSError(domain: NSCocoaErrorDomain, code: NSXPCConnectionInvalid))
         expectFault(await fixture.events.next(), .transportFailure, requestID: id)
         fixture.channel.becomeInvalid()
@@ -166,23 +166,23 @@ struct HelperXPCTransportTests {
     @Test func invalidationIsIdempotentAndRevokesLateReply() throws {
         let fixture = try Fixture()
         try fixture.transport.activate()
-        try fixture.transport.sendHealth(Data(), requestID: UUID())
+        try fixture.transport.send(Data(), requestID: UUID())
         fixture.transport.invalidate()
         fixture.transport.invalidate()
         fixture.channel.deliverReply(Data(count: 1_048_577))
         #expect(fixture.channel.snapshot.invalidations == 1)
         #expect(fixture.channel.snapshot.uidReads == 0)
         #expect(!fixture.channel.snapshot.hasHandlers)
-        #expect(throws: HelperHealthClientError.transportFailure) { try fixture.transport.activate() }
+        #expect(throws: HelperClientError.transportFailure) { try fixture.transport.activate() }
     }
 
     @Test func releaseInvalidatesAndCallbacksDoNotRetainOwner() throws {
         let channel = ControlledHelperXPCChannel()
         let factory = try HelperXPCTransport.makeFactory(expectedHelper: identity(), makeChannel: { _, _ in channel })
-        var transport: (any HelperHealthTransport)? = try factory { _ in }
+        var transport: (any HelperTransport)? = try factory { _ in }
         weak let owner = transport as? HelperXPCTransport
         try transport?.activate()
-        try transport?.sendHealth(Data(), requestID: UUID())
+        try transport?.send(Data(), requestID: UUID())
         transport = nil
         #expect(owner == nil)
         #expect(channel.snapshot.invalidations == 1)
@@ -212,7 +212,7 @@ struct HelperXPCTransportTests {
     private struct Fixture {
         let channel: ControlledHelperXPCChannel
         let events = HelperTestMailbox<HelperTransportEvent>()
-        let transport: any HelperHealthTransport
+        let transport: any HelperTransport
         init(uid: UInt32 = 0, hasHealthProxy: Bool = true) throws {
             let channel = ControlledHelperXPCChannel(uid: uid, hasHealthProxy: hasHealthProxy)
             self.channel = channel

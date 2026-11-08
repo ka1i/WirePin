@@ -9,7 +9,7 @@ struct HelperModelTests {
     @Test func installationStartsANewCheckAfterAutomaticRetriesAreExhausted() async {
         let installed = Mutex(false)
         let health = HelperHealthModel {
-            guard installed.withLock({ $0 }) else { throw HelperHealthClientError.transportFailure }
+            guard installed.withLock({ $0 }) else { throw HelperClientError.transportFailure }
             return observation()
         }
         for _ in 0..<4 { await health.refresh() }
@@ -23,7 +23,7 @@ struct HelperModelTests {
     }
 
     @Test func installationRequiresAnAuthenticatedHealthReply() async {
-        let health = HelperHealthModel { throw HelperHealthClientError.timedOut }
+        let health = HelperHealthModel { throw HelperClientError.timedOut }
         let model = HelperModel(health: health) {
             FirstInstallReceipt(requestID: UUID(), outcome: .installed)
         }

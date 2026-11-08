@@ -13,7 +13,7 @@ public enum HelperProtocolError: String, Sendable, Error {
 }
 
 public struct ProtocolVersion: Codable, Equatable, Sendable {
-    public static let current = ProtocolVersion(supportedMinor: 0)
+    public static let current = ProtocolVersion(supportedMinor: 2)
     public let major: UInt
     public let minor: UInt
 

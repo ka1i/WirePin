@@ -46,6 +46,7 @@ enum HelperRuntime {
                 let service = HealthService(bootSessionID: boot, helperEffectiveUID: uid, now: now)
                 let transport = try HelperListener(listener: NSXPCListener(machServiceName: installation.serviceLabel),
                                                    binding: binding, loadBinding: { try store.load() }, service: service,
+                                                   configurationService: ConfigurationService(store: ConfigurationStore(installation: installation), bootSessionID: boot, now: now),
                                                    onStop: { stopped.signal() })
                 transport.activate()
                 stopped.wait()
