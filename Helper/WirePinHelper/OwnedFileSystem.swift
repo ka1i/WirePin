@@ -36,6 +36,60 @@ final class OwnedDirectory {
         return false
     }
 
+    func entryNames(maximumCount: Int) throws -> [String] {
+        let duplicate = openat(fd, ".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard duplicate >= 0 else { throw FileSystemError.unsafe }
+        guard let stream = fdopendir(duplicate) else { close(duplicate); throw FileSystemError.unsafe }
+        defer { closedir(stream) }
+        var names: [String] = []
+        errno = 0
+        while let entry = readdir(stream) {
+            let name = withUnsafePointer(to: &entry.pointee.d_name) {
+                $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXNAMLEN) + 1) { String(cString: $0) }
+            }
+            if name != "." && name != ".." { names.append(name) }
+            guard names.count <= maximumCount else { throw FileSystemError.unsafe }
+            errno = 0
+        }
+        guard errno == 0 else { throw FileSystemError.unsafe }
+        return names
+    }
+
+    func validateFile(_ name: String, mode: mode_t? = nil) throws {
+        _ = try read(name, maximumBytes: 128 * 1024 * 1024, mode: mode)
+    }
+
+    func read(_ name: String, maximumBytes: Int, mode: mode_t? = nil) throws -> Data {
+        let file = openat(fd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        guard file >= 0 else { throw FileSystemError.unsafe }
+        defer { close(file) }
+        let before = try Self.metadata(file)
+        guard before.st_mode & S_IFMT == S_IFREG, before.st_uid == owner,
+              before.st_mode & 0o7022 == 0, before.st_nlink == 1,
+              before.st_size >= 0, before.st_size <= maximumBytes,
+              mode.map({ before.st_mode & 0o7777 == $0 }) ?? true else { throw FileSystemError.unsafe }
+        try Self.rejectACL(file)
+        var bytes = [UInt8](repeating: 0, count: 65_536)
+        var data = Data()
+        while true {
+            let count = Darwin.read(file, &bytes, bytes.count)
+            if count < 0 && errno == EINTR { continue }
+            guard count >= 0, data.count + count <= maximumBytes else { throw FileSystemError.unsafe }
+            if count == 0 { break }
+            data.append(contentsOf: bytes.prefix(count))
+        }
+        let after = try Self.metadata(file)
+        var path = stat()
+        guard fstatat(fd, name, &path, AT_SYMLINK_NOFOLLOW) == 0,
+              before.st_dev == path.st_dev, before.st_ino == path.st_ino,
+              before.st_size == data.count, before.st_size == after.st_size,
+              before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec,
+              before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec,
+              before.st_ctimespec.tv_sec == after.st_ctimespec.tv_sec,
+              before.st_ctimespec.tv_nsec == after.st_ctimespec.tv_nsec else { throw FileSystemError.unsafe }
+        return data
+    }
+
     func makeDirectory(_ name: String, mode: mode_t) throws -> OwnedFileSystemEntry {
         guard mkdirat(fd, name, mode) == 0 else { throw errno == EEXIST ? FileSystemError.occupied : .failed }
         // A newly created child cannot inherit an ACL: its parent was checked before creation.

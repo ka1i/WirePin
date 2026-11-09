@@ -11,6 +11,7 @@ enum HelperRuntime {
         let bootSessionID: @Sendable () throws -> UUID
         let now: @Sendable () throws -> UInt64
         let serve: @Sendable (HelperTrustBinding, UUID, UInt32, @escaping @Sendable () throws -> UInt64) throws -> Void
+        let maintain: @Sendable (HelperMaintenanceRequest) -> HelperMaintenanceReceipt
         let install: @Sendable (FirstInstallRequest) -> FirstInstallReceipt
         let writeReceipt: @Sendable (Data) -> Void
 
@@ -20,7 +21,8 @@ enum HelperRuntime {
              bootSessionID: @escaping @Sendable () throws -> UUID,
              now: @escaping @Sendable () throws -> UInt64,
              serve: @escaping @Sendable (HelperTrustBinding, UUID, UInt32, @escaping @Sendable () throws -> UInt64) throws -> Void,
-             install: @escaping @Sendable (FirstInstallRequest) -> FirstInstallReceipt = { FirstInstaller().install($0) },
+             install: @escaping @Sendable (FirstInstallRequest) -> FirstInstallReceipt = { HelperInstallationTransaction().install($0) },
+             maintain: @escaping @Sendable (HelperMaintenanceRequest) -> HelperMaintenanceReceipt = { HelperMaintenanceService().perform($0) },
              writeReceipt: @escaping @Sendable (Data) -> Void = { FileHandle.standardOutput.write($0) }) {
             self.effectiveUID = effectiveUID
             self.loadBinding = loadBinding
@@ -28,6 +30,7 @@ enum HelperRuntime {
             self.bootSessionID = bootSessionID
             self.now = now
             self.serve = serve
+            self.maintain = maintain
             self.install = install
             self.writeReceipt = writeReceipt
         }
@@ -48,6 +51,7 @@ enum HelperRuntime {
                                                    binding: binding, loadBinding: { try store.load() }, service: service,
                                                    configurationService: ConfigurationService(store: ConfigurationStore(installation: installation), bootSessionID: boot, now: now),
                                                    onStop: { stopped.signal() })
+                HelperDiagnosticJournal.record(.started, installation: installation)
                 transport.activate()
                 stopped.wait()
                 withExtendedLifetime(transport) {}
@@ -56,12 +60,24 @@ enum HelperRuntime {
     }
 
     static func run(arguments: [String], environment injected: Environment? = nil) -> Int32 {
+        if arguments.count == 3, arguments[1] == "--maintain" {
+            guard arguments[2].utf8.count <= 32_768, let data = Data(base64Encoded: arguments[2]),
+                  let request = try? HelperMaintenanceCodec.decodeRequest(data) else { return EX_USAGE }
+            let environment = injected ?? .live
+            let receipt = environment.effectiveUID() == 0 ? environment.maintain(request)
+                : HelperMaintenanceReceipt(requestID: request.authorization.requestID, operation: request.operation, outcome: .rejected)
+            guard var output = try? HelperMaintenanceCodec.encodeReceipt(receipt) else { return EX_SOFTWARE }
+            output.append(10)
+            environment.writeReceipt(output)
+            return EX_OK
+        }
         if arguments.count == 3, arguments[1] == "--install" {
             guard arguments[2].utf8.count <= 32_768, let data = Data(base64Encoded: arguments[2]),
                   let request = try? JSONDecoder().decode(FirstInstallRequest.self, from: data) else { return EX_USAGE }
             let environment = injected ?? .live
             let receipt = environment.effectiveUID() == 0 ? environment.install(request)
                 : FirstInstallReceipt(requestID: request.requestID, outcome: .rejected)
+            if injected == nil, receipt.outcome == .installed { HelperDiagnosticJournal.record(.installed, installation: request.installation) }
             guard var output = try? JSONEncoder().encode(receipt) else { return EX_SOFTWARE }
             output.append(10)
             environment.writeReceipt(output)
@@ -86,6 +102,7 @@ enum HelperRuntime {
             try environment.serve(binding, boot, uid, environment.now)
             return EX_OK
         } catch {
+            if injected == nil { HelperDiagnosticJournal.record(.startupRejected, installation: installation) }
             Logger(subsystem: HelperServiceIdentity.helperIdentifier, category: "startup").error("Helper startup rejected.")
             return EX_CONFIG
         }

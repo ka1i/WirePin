@@ -28,6 +28,20 @@ struct HelperInstallBootstrapTests {
         #expect(try HelperInstallBootstrap.decodeReceipt(String(decoding: matching, as: UTF8.self), requestID: expected).outcome == .installed)
     }
 
+    @Test func maintenanceReceiptMustMatchRequestAndOperation() throws {
+        let request = try FirstInstallRequest(requestID: UUID(), managedUID: 501, appPath: "/Applications/WirePin.app",
+            app: ExactCodeIdentity(signingIdentifier: "com.ixayda.WirePin.Test", cdhash: String(repeating: "a", count: 40)),
+            helper: ExactCodeIdentity(signingIdentifier: HelperServiceIdentity.helperIdentifier, cdhash: String(repeating: "b", count: 40)), revision: String(repeating: "c", count: 40))
+        let maintenance = HelperMaintenanceRequest(operation: .restart, authorization: request)
+        let wrong = HelperMaintenanceReceipt(requestID: request.requestID, operation: .uninstall, outcome: .completed)
+        #expect(throws: HelperInstallError.invalidResponse) {
+            try HelperInstallBootstrap.decodeMaintenanceReceipt(String(decoding: HelperMaintenanceCodec.encodeReceipt(wrong), as: UTF8.self), request: maintenance)
+        }
+        let source = try HelperInstallBootstrap.script(helperURL: URL(fileURLWithPath: "/helper"), maintenance: maintenance)
+        #expect(source.contains("--maintain"))
+        #expect(source.contains("codesign --verify --strict"))
+    }
+
     @Test func authorizationCancellationIsDistinctFromFailure() {
         #expect(HelperInstallBootstrap.authorizationFailure(number: -128) == .authorizationCancelled)
         #expect(HelperInstallBootstrap.authorizationFailure(number: -60005) == .authorizationFailed)

@@ -1,57 +1,99 @@
 import SwiftUI
+import WirePinCore
 
 struct AdvancedSettingsSection: View {
-    let installation: HelperModel
-    @State private var expanded = false
+    let helper: HelperModel
+    var configurationBusy = false
+    @State private var confirmation: HelperMaintenanceOperation?
+    @State private var showingReport = false
+
+    private var busy: Bool { helper.isRunning || configurationBusy }
 
     var body: some View {
-        SectionCard(title: "高级", footer: "支持首次安装可信后端助手；诊断、更新与修复、重启和卸载尚未接入。") {
-            DisclosureGroup(isExpanded: $expanded) {
-                VStack(alignment: .leading, spacing: 0) {
-                    SettingsControlRow(title: "诊断报告", detail: "检查可信后端助手、Mach 服务、运行环境和脱敏服务日志。") {
-                        action("运行诊断", symbol: "stethoscope")
-                    }
-                    Divider()
-                    SettingsControlRow(title: "安装助手", detail: "首次安装用于管理本机 WireGuard 接口的特权服务。") {
-                        Button {
-                            Task { await installation.install() }
-                        } label: {
-                            Label(installation.isInstalling ? "正在安装…" : "安装助手", systemImage: "arrow.down.circle")
-                                .frame(width: 112)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(!installation.canInstall)
-                        .accessibilityIdentifier("settings.helper.install")
-                    }
-                    HStack(spacing: 8) {
-                        if installation.isInstalling { ProgressView().controlSize(.small) }
-                        Text(installation.message).font(.caption).foregroundStyle(installation.statusTone.color)
-                            .textSelection(.enabled)
-                            .accessibilityIdentifier("settings.helper.installStatus")
-                    }.padding(.bottom, 10)
-                    Divider()
-                    SettingsControlRow(title: "重启助手", detail: "重新启动可信后端助手；不会修改配置、累计时长或当前 WireGuard 接口。") {
-                        action("重启助手…", symbol: "arrow.clockwise")
-                    }
-                    Divider()
-                    SettingsControlRow(title: "卸载助手", detail: "停止接口并卸载特权服务；配置与历史记录会保留。") {
-                        action("卸载助手…", symbol: "trash", role: .destructive)
-                    }
-                }.padding(.top, 4)
-            } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("故障排除")
-                    Text("可安装可信后端助手，或查看后续维护项目。")
-                        .font(.caption).foregroundStyle(.secondary)
-                }.frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
-                    .contentShape(Rectangle())
-                    .onTapGesture { expanded.toggle() }
+        SectionCard(title: "高级") {
+            SettingsControlRow(title: "诊断报告", detail: "检查安装与运行状态，生成诊断报告。", status: {
+                maintenanceStatus(for: .inspect)
+            }) {
+                Button { run(.inspect) } label: { Label("运行诊断", systemImage: "stethoscope").frame(width: 112) }
+                    .disabled(busy).accessibilityIdentifier("settings.helper.diagnose")
             }
+            Divider()
+            SettingsControlRow(title: "安装修复", detail: "使用当前 App 提供的版本安装、更新或修复助手。", status: {
+                maintenanceStatus(for: .repair)
+            }) {
+                action("安装修复", symbol: "wrench.and.screwdriver", operation: .repair)
+            }
+            Divider()
+            SettingsControlRow(title: "重启助手", detail: "重新启动助手，保留当前接口连接。", status: {
+                maintenanceStatus(for: .restart)
+            }) {
+                action("重启助手", symbol: "arrow.clockwise", operation: .restart)
+            }
+            Divider()
+            SettingsControlRow(title: "卸载助手", detail: "断开接口并移除助手，保留已导入配置。", status: {
+                maintenanceStatus(for: .uninstall)
+            }) {
+                action("卸载助手", symbol: "trash", operation: .uninstall, role: .destructive)
+            }
+        }
+        .confirmationDialog(confirmationTitle, isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }), titleVisibility: .visible, presenting: confirmation) { operation in
+            Button(confirmationAction(operation), role: operation == .uninstall ? .destructive : nil) { run(operation) }
+            Button("取消", role: .cancel) { confirmation = nil }
+        } message: { operation in
+            switch operation {
+            case .uninstall: Text("当前隧道将断开，助手及其运行工具将移除。配置及显示名称记录会保留。")
+            case .restart: Text("仅重新启动可信后端助手，当前隧道、配置和累计连接时长会保留。操作需要 macOS 管理员授权。")
+            case .repair: Text("使用当前 App 提供的版本安装、更新或修复助手。已有配置和显示名称记录会保留；更新或修复前需先断开受管接口。操作需要 macOS 管理员授权。")
+            case .inspect: Text("读取助手与接口的当前状态。")
+            }
+        }
+        .sheet(isPresented: $showingReport) {
+            if let report = helper.diagnosticContent { HelperDiagnosticsSheet(report: report) }
         }
     }
 
-    private func action(_ title: String, symbol: String, role: ButtonRole? = nil) -> some View {
-        Button(role: role) {} label: { Label(title, systemImage: symbol).frame(width: 112) }
-            .disabled(true)
+    @ViewBuilder
+    private func maintenanceStatus(for operation: HelperMaintenanceOperation) -> some View {
+        if helper.state.operation == operation {
+            feedback(helper.message, tone: helper.statusTone, isRunning: helper.isRunning,
+                     identifier: "settings.helper.maintenanceStatus")
+        }
+    }
+
+    private func feedback(_ message: String, tone: StatusTone, isRunning: Bool, identifier: String) -> some View {
+        HStack(spacing: 6) {
+            if isRunning { ProgressView().controlSize(.mini) }
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(tone.color)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .textSelection(.enabled)
+                .accessibilityIdentifier(identifier)
+        }
+        .help(message)
+    }
+
+    private func action(_ title: String, symbol: String, operation: HelperMaintenanceOperation, role: ButtonRole? = nil) -> some View {
+        Button(role: role) { confirmation = operation } label: { Label(title, systemImage: symbol).frame(width: 112) }
+            .disabled(busy).accessibilityIdentifier("settings.helper." + operation.rawValue)
+    }
+
+    private var confirmationTitle: String { confirmation.map(confirmationAction) ?? "维护可信后端助手" }
+    private func confirmationAction(_ operation: HelperMaintenanceOperation) -> String {
+        switch operation {
+        case .repair: "安装或修复助手"
+        case .restart: "重启助手"
+        case .uninstall: "卸载助手"
+        case .inspect: "运行诊断"
+        }
+    }
+
+    private func run(_ operation: HelperMaintenanceOperation) {
+        confirmation = nil
+        Task {
+            await helper.run(operation)
+            if operation == .inspect, helper.state == .completed(.inspect) { showingReport = true }
+        }
     }
 }

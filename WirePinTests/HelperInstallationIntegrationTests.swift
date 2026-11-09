@@ -9,7 +9,7 @@ import WirePinCore
 @Suite(.enabled(if: Bundle.main.bundleIdentifier?.hasPrefix("com.ixayda.WirePin.InstallProbe-") == true))
 @MainActor
 struct HelperInstallationIntegrationTests {
-    @Test func installsAuthenticatesImportsAndCleansIsolatedService() async throws {
+    @Test func installsImportsMaintainsAndCleansIsolatedService() async throws {
         let prepared = try HelperInstaller.prepare()
         let request = prepared.request
         let installation = request.installation
@@ -23,7 +23,7 @@ struct HelperInstallationIntegrationTests {
         defer {
             let paths = [installation.helperPath, installation.daemonPath, installation.bindingDirectoryPath]
             if attempted && paths.contains(where: { FileManager.default.fileExists(atPath: $0) }) {
-                do { try cleanup(request) }
+                do { try cleanup(prepared.helper, request) }
                 catch { Issue.record("Probe cleanup failed: \(error)") }
             }
         }
@@ -75,29 +75,44 @@ struct HelperInstallationIntegrationTests {
         }
         #expect(try await configurations.list().configurations.count == 1)
 
+        for operation in [HelperMaintenanceOperation.inspect, .restart, .repair] {
+            let result = try maintain(operation, helper: prepared.helper, authorization: request)
+            try #require(result.outcome == .completed)
+            #expect(result.report?.installation == .installed)
+            let probe = try HelperHealthClient(expectedHelper: request.helper, serviceName: installation.serviceLabel)
+            _ = try await probe.checkHealth()
+            await probe.close()
+        }
+        let removed = try maintain(.uninstall, helper: prepared.helper, authorization: request)
+        try #require(removed.outcome == .completed)
+        #expect(removed.report?.installation == .absent)
+        #expect(removed.report?.registration == .absent)
+        let reinstalled = try HelperInstallBootstrap.authorize(installationScript)
+        try #require(try HelperInstallBootstrap.decodeReceipt(reinstalled, requestID: request.requestID).outcome == .installed)
+        let restored = try HelperConfigurationClient(expectedHelper: request.helper, serviceName: installation.serviceLabel)
+        let retained = try await restored.list()
+        #expect(retained.configurations.map(\.interfaceName.value) == ["wg0"])
+        #expect(retained.configurations.first?.displayName.value == input.deletingPathExtension().lastPathComponent)
+
     }
 
-    private func cleanup(_ request: FirstInstallRequest) throws {
+    private func maintain(_ operation: HelperMaintenanceOperation, helper: URL, authorization: FirstInstallRequest) throws -> HelperMaintenanceReceipt {
+        let request = HelperMaintenanceRequest(operation: operation, authorization: authorization)
+        let source = try HelperInstallBootstrap.script(helperURL: helper, maintenance: request)
+        return try HelperInstallBootstrap.decodeMaintenanceReceipt(HelperInstallBootstrap.authorize(source), request: request)
+    }
+
+    private func cleanup(_ helper: URL, _ request: FirstInstallRequest) throws {
         let installation = request.installation
+        try #require(installation.appIdentifier.hasPrefix("com.ixayda.WirePin.InstallProbe-"))
+        let result = try maintain(.uninstall, helper: helper, authorization: request)
+        try #require(result.outcome == .completed)
         let quote = HelperInstallBootstrap.shellQuote
-        // Fixed test namespace + binding UUID guard prevent cleanup of any unrelated service.
+        // This namespace was absent before the test; its records and journals all belong to this run.
         let commands = """
         set -eu
-        label=\(quote(installation.serviceLabel))
-        binding=\(quote(installation.bindingPath))
-        if [ ! -e "$binding" ]; then
-          test ! -e \(quote(installation.helperPath))
-          test ! -e \(quote(installation.daemonPath))
-          exit 0
-        fi
-        test "$(/usr/bin/plutil -extract bindingID raw -o - "$binding")" = \(quote(request.requestID.uuidString))
-        /usr/bin/codesign --verify --strict \(quote("-R=" + (try request.helper.requirementString()))) \(quote(installation.helperPath))
-        /bin/launchctl bootout "system/$label"
-        if /bin/launchctl print "system/$label" >/dev/null 2>&1; then exit 1; else test "$?" -eq 113; fi
-        /bin/rm -f \(quote(installation.helperPath)) \(quote(installation.daemonPath)) "$binding"
         /bin/rm -rf -- \(quote(installation.bindingDirectoryPath))
         """
-        // The test invokes the same native authorization mechanism; this is not a product uninstall API.
         let escaped = commands.replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"").replacingOccurrences(of: "\n", with: "\\n")
         _ = try HelperInstallBootstrap.authorize("do shell script \"\(escaped)\" with administrator privileges")

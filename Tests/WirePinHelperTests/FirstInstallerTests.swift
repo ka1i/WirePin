@@ -6,17 +6,92 @@ import WirePinCore
 @testable import WirePinHelper
 
 final class FirstInstallerTests: XCTestCase {
+    func testPostRegistrationCleanupFailureKeepsTheReplacementInstalled() throws {
+        let fixture = try InstallFixture()
+        XCTAssertEqual(fixture.install(), .installed)
+        let tools = fixture.helper.deletingLastPathComponent()
+        defer { _ = chmod(tools.path, 0o700) }
+        fixture.launch.onBootstrap.withLock { $0 = {
+            // Backup entries remain removable within staging, but its parent refuses removal.
+            XCTAssertEqual(chmod(tools.path, 0o500), 0)
+        } }
+        let dependencies = HelperInstallationTransaction.Dependencies(
+            validateIdentity: { _ in }, executablePath: { fixture.source.path }, validateStagedHelper: { _, _ in },
+            launchctl: { try fixture.launch.run($0) }, cancelled: { false })
+        let outcome = HelperInstallationTransaction(rootDirectoryFD: fixture.rootFD,
+            expectedOwner: getuid(), dependencies: dependencies).repair(fixture.request).outcome
+        XCTAssertEqual(outcome, .rollbackIncomplete)
+        XCTAssertTrue(fixture.launch.registered.withLock { $0 })
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.helper.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.daemon.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.binding.path))
+    }
+
+    func testRepairRetainsPreviousRollbackGenerationUntilRegistrationSucceeds() throws {
+        let fixture = try InstallFixture()
+        XCTAssertEqual(fixture.install(), .installed)
+        let manager = FileManager.default
+        let stage = fixture.helper.deletingLastPathComponent()
+            .appendingPathComponent("." + fixture.request.installation.serviceLabel + ".install")
+        try manager.createDirectory(at: stage, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let original = try Data(contentsOf: fixture.helper)
+        try manager.moveItem(at: fixture.helper, to: stage.appendingPathComponent("old-helper"))
+        let dependencies = HelperInstallationTransaction.Dependencies(
+            validateIdentity: { _ in }, executablePath: { fixture.source.path }, validateStagedHelper: { _, _ in },
+            launchctl: { try fixture.launch.run($0) }, cancelled: { false })
+        let transaction = HelperInstallationTransaction(rootDirectoryFD: fixture.rootFD,
+            expectedOwner: getuid(), dependencies: dependencies)
+        fixture.launch.bootstrapFails.withLock { $0 = true }
+        XCTAssertNotEqual(transaction.repair(fixture.request).outcome, .installed)
+        let generations = try manager.contentsOfDirectory(at: stage.appendingPathComponent("previous"), includingPropertiesForKeys: nil)
+        let backup = try XCTUnwrap(generations.first).appendingPathComponent("old-helper")
+        XCTAssertEqual(try Data(contentsOf: backup), original)
+        fixture.launch.bootstrapFails.withLock { $0 = false }
+        XCTAssertEqual(transaction.repair(fixture.request).outcome, .installed)
+        XCTAssertEqual(try Data(contentsOf: fixture.helper), original)
+        XCTAssertFalse(manager.fileExists(atPath: stage.path))
+    }
+
+    func testRepairRetryPreservesOriginalsWhenPreparationFails() throws {
+        let fixture = try InstallFixture()
+        XCTAssertEqual(fixture.install(), .installed)
+        let manager = FileManager.default
+        let stage = fixture.helper.deletingLastPathComponent()
+            .appendingPathComponent("." + fixture.request.installation.serviceLabel + ".install")
+        try manager.createDirectory(at: stage, withIntermediateDirectories: false,
+                                    attributes: [.posixPermissions: 0o700])
+        let originals = [(fixture.helper, "old-helper"), (fixture.daemon, "old-daemon"), (fixture.binding, "old-identity")]
+        let snapshots = try originals.map { try Data(contentsOf: $0.0) }
+        // Model a previous repair exiting after moving originals into staging.
+        for (target, backup) in originals { try manager.moveItem(at: target, to: stage.appendingPathComponent(backup)) }
+        fixture.launch.registered.withLock { $0 = false }
+        let dependencies = HelperInstallationTransaction.Dependencies(
+            validateIdentity: { _ in }, executablePath: { fixture.source.path },
+            validateStagedHelper: { _, _ in throw FileSystemError.failed },
+            launchctl: { try fixture.launch.run($0) }, cancelled: { false })
+        let outcome = HelperInstallationTransaction(rootDirectoryFD: fixture.rootFD,
+            expectedOwner: getuid(), dependencies: dependencies).repair(fixture.request).outcome
+        XCTAssertEqual(outcome, .failed)
+        for (index, original) in originals.enumerated() {
+            let restored = try? Data(contentsOf: original.0)
+            let retained = try? Data(contentsOf: stage.appendingPathComponent(original.1))
+            XCTAssertTrue(restored == snapshots[index] || retained == snapshots[index],
+                          "Failed replacement preparation must retain or restore \(original.1)")
+        }
+    }
+
     func testConcurrentInstallCannotRemoveActivePrepublicationStage() throws {
         let fixture = try InstallFixture()
         let nestedOutcome = Mutex<FirstInstallOutcome?>(nil)
-        let dependencies = FirstInstaller.Dependencies(
+        let dependencies = HelperInstallationTransaction.Dependencies(
             validateIdentity: { _ in }, executablePath: { fixture.source.path },
             validateStagedHelper: { _, _ in nestedOutcome.withLock { $0 = fixture.install() } },
             launchctl: { try fixture.launch.run($0) }, cancelled: { false })
-        let outcome = FirstInstaller(rootDirectoryFD: fixture.rootFD,
+        let outcome = HelperInstallationTransaction(rootDirectoryFD: fixture.rootFD,
             expectedOwner: getuid(), dependencies: dependencies).install(fixture.request).outcome
+        let second = nestedOutcome.withLock { $0 }
         XCTAssertEqual(outcome, .installed)
-        XCTAssertEqual(nestedOutcome.withLock { $0 }, .occupied)
+        XCTAssertEqual(second, .occupied)
     }
 
     func testInstallsTrustedBinaryFixedPlistAndNamespaceBindingOnlyOnce() throws {
@@ -96,6 +171,7 @@ final class FirstInstallerTests: XCTestCase {
             try Data("retained".utf8).write(to: stage)
             XCTAssertEqual(fixture.install(), .occupied, target)
             XCTAssertEqual(try Data(contentsOf: stage), Data("retained".utf8), target)
+            XCTAssertFalse(fixture.launch.bootoutCalled.withLock { $0 }, target)
         }
     }
 
@@ -284,10 +360,10 @@ final class InstallFixture: @unchecked Sendable {
         let fixture = self
         let source = self.source.path
         let launch = self.launch
-        let dependencies = FirstInstaller.Dependencies(validateIdentity: { _ in
+        let dependencies = HelperInstallationTransaction.Dependencies(validateIdentity: { _ in
             if fixture.rejectIdentity.withLock({ $0 }) { throw HelperTrustError.codeIdentity }
         }, executablePath: { source }, validateStagedHelper: { _, _ in }, launchctl: { try launch.run($0) }, cancelled: { fixture.cancelled.withLock { $0 } })
-        return FirstInstaller(rootDirectoryFD: rootFD, expectedOwner: owner ?? getuid(), dependencies: dependencies).install(request).outcome
+        return HelperInstallationTransaction(rootDirectoryFD: rootFD, expectedOwner: owner ?? getuid(), dependencies: dependencies).install(request).outcome
     }
 
     deinit { close(rootFD); try? FileManager.default.removeItem(at: root) }
@@ -312,6 +388,7 @@ final class InstallLaunchFixture: Sendable {
             let failed = bootstrapFails.withLock { $0 }
             if !failed { registered.withLock { $0 = true } }
             return failed ? 5 : 0
+        case "kickstart": return registered.withLock { $0 } ? 0 : 113
         case "bootout":
             bootoutCalled.withLock { $0 = true }
             if bootoutFails.withLock({ $0 }) { return 5 }

@@ -8,28 +8,29 @@ import WirePinCore
 struct StatusFeedbackTests {
     @Test func installReceiptDoesNotLookSuccessfulUntilHealthIsVerified() async {
         let health = HelperHealthModel { throw HelperClientError.timedOut }
-        let installation = HelperModel(health: health) {
-            FirstInstallReceipt(requestID: UUID(), outcome: .installed)
+        let installation = HelperModel(health: health) { operation in
+            HelperMaintenanceReceipt(requestID: UUID(), operation: operation, outcome: .completed,
+                report: HelperDiagnosticReport(installation: .installed, registration: .registered))
         }
-        await installation.install()
+        await installation.run(.repair)
         #expect(installation.statusTone == .warning)
         #expect(health.statusTone == .warning)
     }
 
     @Test func cancelledInstallationIsNeutral() async {
         let health = HelperHealthModel { throw HelperClientError.timedOut }
-        let installation = HelperModel(health: health) { throw HelperInstallError.authorizationCancelled }
-        await installation.install()
+        let installation = HelperModel(health: health) { _ in throw HelperInstallError.authorizationCancelled }
+        await installation.run(.repair)
         #expect(installation.statusTone == .neutral)
     }
 
     @Test func aRejectedInstallAndAnOccupiedDestinationHaveDifferentFeedback() async {
-        for (outcome, tone) in [(FirstInstallOutcome.rejected, StatusTone.error), (.occupied, .warning)] {
+        for (outcome, tone) in [(HelperMaintenanceOutcome.rejected, StatusTone.error), (.busy, .warning)] {
             let health = HelperHealthModel { throw HelperClientError.timedOut }
-            let installation = HelperModel(health: health) {
-                FirstInstallReceipt(requestID: UUID(), outcome: outcome)
+            let installation = HelperModel(health: health) { operation in
+                HelperMaintenanceReceipt(requestID: UUID(), operation: operation, outcome: outcome)
             }
-            await installation.install()
+            await installation.run(.repair)
             #expect(installation.statusTone == tone)
         }
     }

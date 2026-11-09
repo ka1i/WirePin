@@ -9,17 +9,27 @@ enum HelperInstallError: Error, Equatable, Sendable {
 /// Arguments cross both shell and AppleScript interpreters, so each is quoted separately.
 enum HelperInstallBootstrap {
     static func script(helperURL: URL, request: FirstInstallRequest, stagingID: UUID = UUID()) throws -> String {
+        try script(helperURL: helperURL, identity: request.helper, argument: "--install",
+                   payload: JSONEncoder().encode(request), stagingID: stagingID)
+    }
+
+    static func script(helperURL: URL, maintenance: HelperMaintenanceRequest, stagingID: UUID = UUID()) throws -> String {
+        try script(helperURL: helperURL, identity: maintenance.authorization.helper, argument: "--maintain",
+                   payload: HelperMaintenanceCodec.encodeRequest(maintenance), stagingID: stagingID)
+    }
+
+    private static func script(helperURL: URL, identity: ExactCodeIdentity, argument: String, payload: Data, stagingID: UUID) throws -> String {
         let directory = "/private/var/tmp/com.ixayda.WirePin.install.\(stagingID.uuidString)"
         let executable = directory + "/helper"
-        let requirement = try request.helper.requirementString()
-        let encoded = try JSONEncoder().encode(request).base64EncodedString()
+        let requirement = try identity.requirementString()
+        let encoded = payload.base64EncodedString()
         let commands = [
             "umask 077",
             "/bin/mkdir -m 0700 \(shellQuote(directory)) || exit 1",
             "trap \(shellQuote("/bin/rm -rf " + shellQuote(directory))) EXIT",
             "/usr/bin/install -o root -g wheel -m 0500 \(shellQuote(helperURL.path)) \(shellQuote(executable)) || exit 1",
             "/usr/bin/codesign --verify --strict \(shellQuote("-R=" + requirement)) \(shellQuote(executable)) || exit 1",
-            "\(shellQuote(executable)) --install \(shellQuote(encoded))"
+            "\(shellQuote(executable)) \(argument) \(shellQuote(encoded))"
         ].joined(separator: "\n")
         // Start with a clean environment; inherited shell/DYLD variables never reach root code.
         let command = "/usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/sh -c " + shellQuote(commands)
@@ -31,6 +41,15 @@ enum HelperInstallBootstrap {
               let data = output.data(using: .utf8),
               let receipt = try? JSONDecoder().decode(FirstInstallReceipt.self, from: data),
               receipt.requestID == requestID else { throw HelperInstallError.invalidResponse }
+        return receipt
+    }
+
+    static func decodeMaintenanceReceipt(_ output: String, request: HelperMaintenanceRequest) throws -> HelperMaintenanceReceipt {
+        guard let data = output.data(using: .utf8),
+              let receipt = try? HelperMaintenanceCodec.decodeReceipt(data),
+              receipt.requestID == request.authorization.requestID, receipt.operation == request.operation else {
+            throw HelperInstallError.invalidResponse
+        }
         return receipt
     }
 

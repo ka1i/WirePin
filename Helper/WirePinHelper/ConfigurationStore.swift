@@ -25,6 +25,8 @@ final class ConfigurationStore: Sendable {
 
     func list(validateRequest: () throws -> Void = {}) throws -> ConfigurationList {
         try lock.withLock {
+            let operation = try acquireOperationLock()
+            defer { withExtendedLifetime(operation) {} }
             try validateRequest()
             guard let (directory, _) = try directory(create: false) else { return ConfigurationList(configurations: []) }
             let metadataDirectory = try recordsDirectory(create: false)?.0
@@ -53,6 +55,8 @@ final class ConfigurationStore: Sendable {
     func importConfiguration(_ source: Data, name: InterfaceName, displayName: ConfigurationDisplayName? = nil,
                              validateRequest: () throws -> Void = {}) throws -> StoredConfiguration {
         try lock.withLock {
+            let operation = try acquireOperationLock()
+            defer { withExtendedLifetime(operation) {} }
             let record: StoredConfiguration
             do { record = try StoredConfiguration(interfaceName: name, displayName: displayName, source: source) }
             catch { throw ConfigurationFailureCode.invalidConfiguration }
@@ -121,6 +125,19 @@ final class ConfigurationStore: Sendable {
             let metadata = try JSONDecoder().decode(Metadata.self, from: read(name.value + ".json", in: directory))
             guard metadata.configurationFile == name.value + ".conf" else { throw ConfigurationFailureCode.storageUnavailable }
             return metadata.name
+        } catch { throw ConfigurationFailureCode.storageUnavailable }
+    }
+
+    private func acquireOperationLock() throws -> HelperOperationLock? {
+        do {
+            let fd = rootDirectoryFD.map { fcntl($0, F_DUPFD_CLOEXEC, 0) }
+                ?? open("/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard fd >= 0 else { throw FileSystemError.unsafe }
+            let root = try OwnedDirectory(fd: fd, owner: expectedOwner)
+            guard try root.exists("Library") else { return nil }
+            let library = try root.child("Library")
+            guard try library.exists("PrivilegedHelperTools") else { return nil }
+            return try HelperOperationLock(directory: library.child("PrivilegedHelperTools"), exclusive: false)
         } catch { throw ConfigurationFailureCode.storageUnavailable }
     }
 

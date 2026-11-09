@@ -8,7 +8,7 @@ import WirePinCore
 final class HelperRuntimeTests: XCTestCase {
     func testMalformedInstallAndServeArgumentsNeverReadTrustOrInstall() throws {
         let environment = try RuntimeEnvironment()
-        for arguments in [["helper", "--install"], ["helper", "--install", "!base64"],
+        for arguments in [["helper", "--maintain", "!base64"], ["helper", "--maintain", Data("{}".utf8).base64EncodedString()], ["helper", "--install"], ["helper", "--install", "!base64"],
                           ["helper", "--install", Data("{}".utf8).base64EncodedString()],
                           ["helper", "--serve", "com.ixayda.WirePin.Helper"],
                           ["helper", "--serve", "com.ixayda.WirePin", "extra"]] {
@@ -33,6 +33,27 @@ final class HelperRuntimeTests: XCTestCase {
         let receipts = try captured.withLock { try $0.map { try JSONDecoder().decode(FirstInstallReceipt.self, from: $0) } }
         XCTAssertEqual(receipts.map(\.requestID), [fixture.request.requestID, fixture.request.requestID])
         XCTAssertEqual(receipts.map(\.outcome), [.occupied, .rejected])
+    }
+
+    func testMaintenancePrintsCorrelatedReceiptAndRequiresRoot() throws {
+        let fixture = try InstallFixture()
+        let captured = Mutex<[Data]>([])
+        let attempts = Mutex(0)
+        let request = HelperMaintenanceRequest(operation: .inspect, authorization: fixture.request)
+        for uid: UInt32 in [0, 501] {
+            let base = try RuntimeEnvironment(uid: uid).value
+            let environment = HelperRuntime.Environment(effectiveUID: base.effectiveUID, loadBinding: base.loadBinding,
+                validateSelf: base.validateSelf, bootSessionID: base.bootSessionID, now: base.now, serve: base.serve,
+                maintain: { input in
+                    attempts.withLock { $0 += 1 }
+                    return HelperMaintenanceReceipt(requestID: input.authorization.requestID, operation: input.operation, outcome: .completed)
+                }, writeReceipt: { data in captured.withLock { $0.append(data) } })
+            XCTAssertEqual(HelperRuntime.run(arguments: ["helper", "--maintain", try HelperMaintenanceCodec.encodeRequest(request).base64EncodedString()], environment: environment), EX_OK)
+        }
+        XCTAssertEqual(attempts.withLock { $0 }, 1)
+        let receipts = try captured.withLock { try $0.map { try HelperMaintenanceCodec.decodeReceipt($0) } }
+        XCTAssertEqual(receipts.map(\.requestID), [fixture.request.requestID, fixture.request.requestID])
+        XCTAssertEqual(receipts.map(\.outcome), [.completed, .rejected])
     }
 
     func testServeRejectsDifferentBindingNamespaceBeforeServing() throws {

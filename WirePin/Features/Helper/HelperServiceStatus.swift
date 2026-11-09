@@ -64,7 +64,7 @@ enum HelperServiceStatus: Equatable {
         case .unchecked: "尚未检查可信后端助手。"
         case .checking: "正在验证助手身份并检查响应…"
         case .notInstalled: "请先安装可信后端助手，再使用接口。"
-        case .needsRepair: "检测到安装残留，请重新安装可信后端助手。"
+        case .needsRepair: "检测到安装残留，请使用安装修复。"
         case .responding: "助手身份验证通过，已正常响应健康检查。"
         case .unreachable(.timedOut): "助手响应超时，请重新检测。"
         case .unreachable: "暂时无法连接助手，请重新检测。"

@@ -45,10 +45,10 @@ struct WorkspaceView: View {
             }
         }
         .alert("安装可信后端助手？", isPresented: $showsHelperSetup) {
-            Button("安装") { selection = .service; Task { await helper.install() } }
+            Button("安装") { selection = .service; Task { await helper.run(.repair) } }
             Button("稍后", role: .cancel) { }
         } message: {
-            Text("管理 WireGuard 接口需要安装可信后端助手，并由 macOS 请求管理员授权。你也可以稍后在设置中安装。")
+            Text("管理 WireGuard 接口需要安装可信后端助手，并由 macOS 请求管理员授权。你也可以稍后使用设置中的“安装修复”。")
         }
         .onChange(of: helper.health.state) { _, state in
             if state == .responding { Task { await configurations.refresh() } }

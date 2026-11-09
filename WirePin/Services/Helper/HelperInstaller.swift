@@ -6,17 +6,17 @@ actor HelperInstaller {
     static let shared = HelperInstaller()
     private var busy = false
 
-    func install() async throws -> FirstInstallReceipt {
+    func maintain(_ operation: HelperMaintenanceOperation) async throws -> HelperMaintenanceReceipt {
         guard !busy else { throw HelperInstallError.busy }
         busy = true
         defer { busy = false }
         try Task.checkCancellation()
         let prepared = try Self.prepare()
-        let source = try HelperInstallBootstrap.script(helperURL: prepared.helper, request: prepared.request)
+        let request = HelperMaintenanceRequest(operation: operation, authorization: prepared.request)
+        let source = try HelperInstallBootstrap.script(helperURL: prepared.helper, maintenance: request)
         try Task.checkCancellation()
         let output = try await HelperInstallBootstrap.authorize(source)
-        // An authorized operation may already have committed; don't report cancellation now.
-        return try HelperInstallBootstrap.decodeReceipt(output, requestID: prepared.request.requestID)
+        return try HelperInstallBootstrap.decodeMaintenanceReceipt(output, request: request)
     }
 
     static func prepare() throws -> (helper: URL, request: FirstInstallRequest) {

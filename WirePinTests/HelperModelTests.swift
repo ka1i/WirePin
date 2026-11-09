@@ -6,84 +6,174 @@ import WirePinCore
 
 @MainActor
 struct HelperModelTests {
-    @Test func installationStartsANewCheckAfterAutomaticRetriesAreExhausted() async {
-        let installed = Mutex(false)
-        let health = HelperHealthModel {
-            guard installed.withLock({ $0 }) else { throw HelperClientError.transportFailure }
-            return observation()
+    @Test func unsuccessfulSetupRefreshesInstallationEvidence() async {
+        let presence = Mutex(HelperInstallationPresence.missing)
+        let health = HelperHealthModel(inspectInstallation: { presence.withLock { $0 } }) {
+            throw HelperClientError.transportFailure
         }
         for _ in 0..<4 { await health.refresh() }
-        let model = HelperModel(health: health) {
-            installed.withLock { $0 = true }
-            return FirstInstallReceipt(requestID: UUID(), outcome: .installed)
+        #expect(health.serviceStatus == .notInstalled)
+        let model = HelperModel(health: health) { operation in
+            presence.withLock { $0 = .residue }
+            return Self.receipt(operation, .rollbackIncomplete, installation: .needsRepair, registration: .unknown)
         }
-        await model.install()
-        #expect(model.state == .installed)
-        #expect(health.state == .responding)
+        await model.run(.repair)
+        #expect(model.state == .failed(.repair, .rollbackIncomplete))
+        #expect(health.serviceStatus == .needsRepair)
     }
 
-    @Test func installationRequiresAnAuthenticatedHealthReply() async {
-        let health = HelperHealthModel { throw HelperClientError.timedOut }
-        let model = HelperModel(health: health) {
-            FirstInstallReceipt(requestID: UUID(), outcome: .installed)
+    @Test func aHealthyHelperCanStillBeUpdatedThroughTheSameOperation() async {
+        let calls = Mutex(0)
+        let health = HelperHealthModel { Self.observation() }
+        await health.refresh()
+        let model = HelperModel(health: health) { operation in
+            calls.withLock { $0 += 1 }
+            return Self.receipt(operation, .completed, installation: .installed, registration: .registered)
         }
-        await model.install()
-        #expect(model.state == .unconfirmed)
-        #expect(health.state == .failed(.timedOut))
+        await model.run(.repair)
+        #expect(calls.withLock { $0 } == 1)
+        #expect(model.state == .completed(.repair))
     }
 
-    @Test func successfulHealthConfirmsInstallation() async {
-        let health = HelperHealthModel { observation() }
-        let model = HelperModel(health: health) {
-            FirstInstallReceipt(requestID: UUID(), outcome: .installed)
-        }
-        await model.install()
-        #expect(model.state == .installed)
-        #expect(health.state == .responding)
-    }
-
-    @Test func cancelledAuthorizationDoesNotCheckOrClaimInstallation() async {
-        let health = HelperHealthModel { Issue.record("Cancellation must not start health verification"); return observation() }
-        let model = HelperModel(health: health) { throw HelperInstallError.authorizationCancelled }
-        await model.install()
-        #expect(model.state == .cancelled)
+    @Test func cancelledSetupDoesNotStartHealthVerification() async {
+        let health = HelperHealthModel { Issue.record("Cancelled authorization must not trigger a health check"); return Self.observation() }
+        let model = HelperModel(health: health) { _ in throw HelperInstallError.authorizationCancelled }
+        await model.run(.repair)
+        #expect(model.state == .cancelled(.repair))
         #expect(health.state == .unchecked)
     }
 
-    @Test func repeatedClickWhileInstallingDoesNotSubmitTwice() async {
-        let gate = InstallTestGate()
-        let health = HelperHealthModel { observation() }
-        let model = HelperModel(health: health) {
-            await gate.wait()
-            return FirstInstallReceipt(requestID: UUID(), outcome: .installed)
+    @Test(arguments: [HelperMaintenanceOutcome.busy, .rejected, .failed, .rollbackIncomplete, .unconfirmed])
+    func unsuccessfulSetupNeverReportsCompletionEvenIfTheOldHelperResponds(outcome: HelperMaintenanceOutcome) async {
+        let health = HelperHealthModel { Self.observation() }
+        let model = HelperModel(health: health) { operation in
+            Self.receipt(operation, outcome, installation: .installed, registration: .registered)
         }
-        let operation = Task { await model.install() }
+        await model.run(.repair)
+        #expect(model.state == .failed(.repair, outcome))
+        #expect(health.state == .responding)
+    }
+
+    @Test func repeatedSetupDoesNotSubmitASecondOperation() async {
+        let gate = HelperSetupTestGate()
+        let health = HelperHealthModel { Self.observation() }
+        let model = HelperModel(health: health) { operation in
+            await gate.wait()
+            return Self.receipt(operation, .completed, installation: .installed, registration: .registered)
+        }
+        let operation = Task { await model.run(.repair) }
         await gate.waitUntilStarted()
-        #expect(model.isInstalling)
-        await model.install()
+        #expect(model.isRunning)
+        await model.run(.repair)
         #expect(await gate.count == 1)
         await gate.release()
         await operation.value
-        #expect(model.state == .installed)
+        #expect(model.state == .completed(.repair))
     }
 
-    @Test(arguments: [FirstInstallOutcome.occupied, .rejected, .failed, .rollbackIncomplete])
-    func unsuccessfulReceiptNeverClaimsReady(_ outcome: FirstInstallOutcome) async {
-        let health = HelperHealthModel { observation() }
-        let model = HelperModel(health: health) { FirstInstallReceipt(requestID: UUID(), outcome: outcome) }
-        await model.install()
-        #expect(model.state == .failed(outcome))
+    @Test func repairRestartsHealthChecksAfterAutomaticRetriesAreExhausted() async {
+        let available = Mutex(false)
+        let health = HelperHealthModel {
+            guard available.withLock({ $0 }) else { throw HelperClientError.transportFailure }
+            return HelperHealthObservation(requestID: UUID(), serviceInstanceID: UUID(), sequence: 1,
+                observedAt: ContinuousInstant(bootSessionID: UUID(), continuousNanoseconds: 1))
+        }
+        for _ in 0..<4 { await health.refresh() }
+        let model = HelperModel(health: health) { operation in
+            available.withLock { $0 = true }
+            return Self.receipt(operation, .completed, installation: .installed, registration: .registered)
+        }
+        await model.run(.repair)
+        #expect(model.state == .completed(.repair))
         #expect(health.state == .responding)
-        #expect(!model.message.contains("未安装"))
+    }
+
+    @Test func repairNeedsHealthyServiceAfterCompletedReceipt() async {
+        let health = HelperHealthModel { throw HelperClientError.timedOut }
+        let model = HelperModel(health: health) { operation in
+            Self.receipt(operation, .completed, installation: .installed, registration: .registered)
+        }
+        await model.run(.repair)
+        #expect(model.state == .unconfirmed(.repair))
+        #expect(!model.isRunning)
+    }
+
+    @Test func uninstallChecksAbsenceAndPreservesUncertainty() async {
+        let health = HelperHealthModel { throw HelperClientError.transportFailure }
+        let model = HelperModel(health: health) { operation in
+            Self.receipt(operation, .completed, installation: .absent, registration: .unknown)
+        }
+        await model.run(.uninstall)
+        #expect(model.state == .unconfirmed(.uninstall))
+    }
+
+    @Test func cancellationDoesNotReportSuccess() async {
+        let health = HelperHealthModel { throw HelperClientError.transportFailure }
+        let model = HelperModel(health: health) { _ in throw HelperInstallError.authorizationCancelled }
+        await model.run(.restart)
+        #expect(model.state == .cancelled(.restart))
+        #expect(model.report == nil)
+    }
+
+    @Test func diagnosticsKeepUnknownDistinctFromAbsent() async {
+        let health = HelperHealthModel { throw HelperClientError.transportFailure }
+        let model = HelperModel(health: health) { operation in
+            Self.receipt(operation, .completed, installation: .unknown, registration: .unknown)
+        }
+        await model.run(.inspect)
+        #expect(model.state == .completed(.inspect))
+        #expect(model.diagnosticText.contains("未知"))
+        #expect(!model.diagnosticText.contains("未安装"))
+    }
+
+    @Test(arguments: [HelperRegistration.absent, .registered, .unknown])
+    func diagnosticsDoNotTreatAnUnreachableRegisteredServiceAsStopped(registration: HelperRegistration) async {
+        let health = HelperHealthModel { throw HelperClientError.transportFailure }
+        let model = HelperModel(health: health) { operation in
+            Self.receipt(operation, .completed, installation: .installed, registration: registration)
+        }
+        await model.run(.inspect)
+        if registration == .absent {
+            #expect(model.diagnosticText.contains("运行：未运行"))
+        } else {
+            #expect(model.diagnosticText.contains("运行：无法确认"))
+            #expect(!model.diagnosticText.contains("运行：未运行"))
+        }
+    }
+
+    @Test func receiptMustContainRequestedOperationAndReport() async {
+        let health = HelperHealthModel { throw HelperClientError.transportFailure }
+        let model = HelperModel(health: health) { _ in
+            HelperMaintenanceReceipt(requestID: UUID(), operation: .uninstall, outcome: .completed)
+        }
+        await model.run(.repair)
+        #expect(model.state == .unconfirmed(.repair))
+    }
+
+    @Test(arguments: HelperMaintenanceOperation.allCases)
+    func rejectedMaintenanceKeepsItsRequestedOperation(operation: HelperMaintenanceOperation) async {
+        let health = HelperHealthModel { throw HelperClientError.transportFailure }
+        let model = HelperModel(health: health) { requested in
+            Self.receipt(requested, .rejected, installation: .unknown, registration: .unknown)
+        }
+        await model.run(operation)
+        #expect(model.state == .failed(operation, .rejected))
+        #expect(model.state.operation == operation)
+    }
+
+    nonisolated private static func receipt(_ operation: HelperMaintenanceOperation, _ outcome: HelperMaintenanceOutcome,
+                         installation: HelperInstallationCondition, registration: HelperRegistration) -> HelperMaintenanceReceipt {
+        HelperMaintenanceReceipt(requestID: UUID(), operation: operation, outcome: outcome,
+            report: HelperDiagnosticReport(installation: installation, registration: registration))
+    }
+
+    nonisolated private static func observation() -> HelperHealthObservation {
+        HelperHealthObservation(requestID: UUID(), serviceInstanceID: UUID(), sequence: 1,
+            observedAt: ContinuousInstant(bootSessionID: UUID(), continuousNanoseconds: 1))
     }
 }
 
-private func observation() -> HelperHealthObservation {
-    HelperHealthObservation(requestID: UUID(), serviceInstanceID: UUID(), sequence: 1,
-                            observedAt: ContinuousInstant(bootSessionID: UUID(), continuousNanoseconds: 1))
-}
-
-private actor InstallTestGate {
+private actor HelperSetupTestGate {
     var count = 0
     private var continuation: CheckedContinuation<Void, Never>?
     private var started: CheckedContinuation<Void, Never>?

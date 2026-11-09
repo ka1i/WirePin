@@ -29,8 +29,9 @@ struct SettingsView: View {
                             isOn: $showsKeyboardFocusRing, identifier: "settings.menuFocusRing")
                 }
                 ConfigurationImportSection(model: configurations, health: helper.health)
+                    .disabled(helper.isRunning)
                 EnvironmentSettingsSection(tools: tools, helper: helper.health)
-                AdvancedSettingsSection(installation: helper)
+                AdvancedSettingsSection(helper: helper, configurationBusy: configurations.isImporting)
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .topLeading)

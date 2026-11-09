@@ -5,75 +5,104 @@ import WirePinCore
 @MainActor @Observable
 final class HelperModel {
     enum State: Equatable {
-        case idle, installing, verifying, installed, cancelled, unconfirmed
-        case failed(FirstInstallOutcome)
-        case error(HelperInstallError)
+        case idle
+        case running(HelperMaintenanceOperation), verifying(HelperMaintenanceOperation)
+        case cancelled(HelperMaintenanceOperation), unconfirmed(HelperMaintenanceOperation)
+        case completed(HelperMaintenanceOperation)
+        case failed(HelperMaintenanceOperation, HelperMaintenanceOutcome)
+        case error(HelperMaintenanceOperation, HelperInstallError)
+
+        var operation: HelperMaintenanceOperation? {
+            switch self {
+            case .idle: nil
+            case .running(let operation), .verifying(let operation),
+                 .cancelled(let operation), .unconfirmed(let operation), .completed(let operation),
+                 .failed(let operation, _), .error(let operation, _): operation
+            }
+        }
     }
     private(set) var state: State = .idle
+    private(set) var report: HelperDiagnosticReport?
+    private(set) var diagnosticContent: HelperDiagnosticContent?
+    var diagnosticText: String { diagnosticContent?.text ?? "" }
     let health: HelperHealthModel
-    @ObservationIgnored private let perform: @Sendable () async throws -> FirstInstallReceipt
+    @ObservationIgnored private let perform: @Sendable (HelperMaintenanceOperation) async throws -> HelperMaintenanceReceipt
 
-    init(health: HelperHealthModel, perform: @escaping @Sendable () async throws -> FirstInstallReceipt) {
-        self.health = health
-        self.perform = perform
+    init(health: HelperHealthModel = HelperHealthModel(),
+         perform: @escaping @Sendable (HelperMaintenanceOperation) async throws -> HelperMaintenanceReceipt = { try await HelperInstaller.shared.maintain($0) }) {
+        self.health = health; self.perform = perform
     }
 
-    convenience init() {
-        self.init(health: HelperHealthModel()) { try await HelperInstaller.shared.install() }
+    var isRunning: Bool {
+        switch state {
+        case .running, .verifying: true
+        default: false
+        }
     }
-
-    var isInstalling: Bool { state == .installing || state == .verifying }
-    var canInstall: Bool { !isInstalling && health.state != .checking && health.state != .responding }
 
     var statusTone: StatusTone {
         switch state {
         case .idle, .cancelled: .neutral
-        case .installing, .verifying: .information
-        case .installed: .success
-        case .unconfirmed, .failed(.occupied), .failed(.rollbackIncomplete),
-             .error(.busy), .error(.invalidResponse), .error(.authorizationFailed): .warning
-        case .error(.authorizationCancelled): .neutral
-        case .failed, .error(.invalidBundle): .error
+        case .running, .verifying: .information
+        // A completed inspection means the report was generated, not that every check passed.
+        case .completed: .success
+        case .unconfirmed, .failed(_, .busy), .failed(_, .unconfirmed), .failed(_, .rollbackIncomplete),
+             .error(_, .busy), .error(_, .invalidResponse), .error(_, .authorizationFailed): .warning
+        case .error(_, .authorizationCancelled): .neutral
+        case .failed, .error(_, .invalidBundle): .error
         }
     }
 
-    func install() async {
-        guard !isInstalling else { return }
-        state = .installing
+    func run(_ operation: HelperMaintenanceOperation) async {
+        guard !isRunning else { return }
+        state = .running(operation)
         do {
-            let receipt = try await perform()
-            state = .verifying
+            let receipt = try await perform(operation)
+            state = .verifying(operation)
             health.invalidate()
             await health.refresh()
-            guard receipt.outcome == .installed else { state = .failed(receipt.outcome); return }
-            state = health.state == .responding ? .installed : .unconfirmed
-        } catch is CancellationError {
-            state = .cancelled
+            report = receipt.report
+            guard receipt.operation == operation else { state = .unconfirmed(operation); return }
+            guard receipt.outcome == .completed else { state = .failed(operation, receipt.outcome); return }
+            guard let report else { state = .unconfirmed(operation); return }
+            switch operation {
+            case .inspect:
+                diagnosticContent = HelperDiagnosticContent(report: report, health: health)
+            case .repair, .restart:
+                guard report.installation == .installed, report.registration == .registered,
+                      health.state == .responding else { state = .unconfirmed(operation); return }
+            case .uninstall:
+                guard report.installation == .absent, report.registration == .absent,
+                      health.state != .responding else { state = .unconfirmed(operation); return }
+            }
+            state = .completed(operation)
         } catch let error as HelperInstallError {
-            state = error == .authorizationCancelled ? .cancelled : .error(error)
+            state = error == .authorizationCancelled ? .cancelled(operation) : .error(operation, error)
+            // Execution may have committed before a transport/authorization error was returned.
             if error != .authorizationCancelled { health.invalidate(); await health.refresh() }
-        } catch {
-            state = .error(.authorizationFailed)
-            health.invalidate(); await health.refresh()
-        }
+        } catch is CancellationError { state = .cancelled(operation) }
+        catch { state = .unconfirmed(operation); health.invalidate(); await health.refresh() }
     }
 
     var message: String {
         switch state {
-        case .idle: "首次安装需要 macOS 管理员授权。WirePin 不收集密码。"
-        case .installing: "等待 macOS 管理员授权并安装助手…请在系统认证窗口中完成授权。"
-        case .verifying: "安装已执行，正在验证助手身份和响应…"
-        case .installed: "助手安装完成，身份验证和健康检查已通过。"
-        case .cancelled: "已取消安装。"
-        case .unconfirmed: "安装已执行，但尚未确认助手可用。请重新检测运行状态。"
-        case .failed(.occupied): "检测到已有安装或残留，未覆盖任何已有文件。更新与修复尚未接入。"
-        case .failed(.rejected): "安装校验未通过，操作已拒绝。"
-        case .failed(.rollbackIncomplete): "安装未完成，清理结果尚未确认。请保留现有文件以便检查。"
-        case .failed: "安装失败，未完成服务注册。"
-        case .error(.invalidBundle): "App 或内置助手的签名与构建信息无效，无法安装。"
-        case .error(.busy): "已有安装操作正在进行，请等待完成。"
-        case .error(.invalidResponse): "未收到有效安装结果，安装状态尚未确认。请重新检测。"
-        case .error: "系统授权或安装执行未完成，安装状态尚未确认。"
+        case .idle: "诊断和维护需要 macOS 管理员授权，配置及显示名称记录会保留。"
+        case .running(.inspect): "等待管理员授权并读取诊断信息…"
+        case .running(.repair): "等待管理员授权并安装或修复助手…"
+        case .running: "等待管理员授权并执行维护…"
+        case .verifying: "正在重新检查助手身份和运行状态…"
+        case .completed(.inspect): "诊断已完成。"
+        case .completed(.repair): "助手已就绪，身份验证和健康检查通过。"
+        case .completed(.restart): "助手已重新启动，健康检查通过。"
+        case .completed(.uninstall): "助手已卸载，配置及显示名称记录已保留。"
+        case .cancelled: "已取消操作。"
+        case .unconfirmed: "操作结果尚未确认，请运行诊断检查实际状态。"
+        case .failed(_, .busy), .error(_, .busy): "请先断开受管接口，并等待其他操作完成后重试。"
+        case .failed(_, .rejected): "维护校验未通过，请运行诊断检查安装。"
+        case .failed(_, .rollbackIncomplete): "安装或修复未完成，恢复结果尚未确认，请运行诊断。"
+        case .failed: "维护未完成，请运行诊断检查实际状态。"
+        case .error(_, .invalidBundle): "App 或内置助手的签名与构建信息无效，无法维护。"
+        case .error: "未收到有效维护结果，请运行诊断检查实际状态。"
         }
     }
 }

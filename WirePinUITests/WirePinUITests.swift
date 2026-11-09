@@ -208,28 +208,46 @@ final class WirePinUITests: XCTestCase {
     }
 
     @MainActor
-    func testUnavailableMaintenanceCanBeInspectedButNotInvoked() {
+    func testMaintenanceConfirmationCanBeCancelledWithoutAuthorization() {
         let app = workspaceApplication()
         app.launch()
         defer { app.terminate() }
         app.buttons["打开设置"].click()
         let scroll = app.scrollViews.containing(.staticText, identifier: "运行环境").firstMatch
-        let disclosure = scroll.disclosureTriangles.matching(NSPredicate(format: "label BEGINSWITH %@", "故障排除")).firstMatch
-        XCTAssertTrue(disclosure.waitForExistence(timeout: Self.uiTimeoutSeconds), scroll.debugDescription)
-        let diagnose = app.buttons["运行诊断"]
-        XCTAssertFalse(diagnose.isHittable)
-        scroll.scroll(byDeltaX: 0, deltaY: -600)
-        disclosure.click()
+        let diagnose = app.buttons["settings.helper.diagnose"]
         XCTAssertTrue(diagnose.waitForExistence(timeout: Self.uiTimeoutSeconds), scroll.debugDescription)
-        for title in ["运行诊断", "重启助手…", "卸载助手…"] {
+        scroll.scroll(byDeltaX: 0, deltaY: -600)
+        XCTAssertTrue(diagnose.isHittable)
+        for title in ["运行诊断", "安装修复", "重启助手", "卸载助手"] {
             let button = app.buttons[title]
             XCTAssertTrue(button.exists, title)
-            XCTAssertFalse(button.isEnabled, title)
+            XCTAssertTrue(button.isEnabled, title)
         }
-        let install = app.buttons["settings.helper.install"]
-        XCTAssertTrue(install.exists, scroll.debugDescription)
-        XCTAssertTrue(install.isEnabled)
-        XCTAssertTrue(app.staticTexts["settings.helper.installStatus"].exists)
+        XCTAssertFalse(app.buttons["settings.helper.install"].exists)
+        let setup = app.buttons["settings.helper.repair"]
+        XCTAssertEqual(app.buttons.matching(identifier: "settings.helper.repair").count, 1)
+        XCTAssertTrue(setup.isEnabled)
+        XCTAssertFalse(app.staticTexts["settings.helper.installStatus"].exists)
+        XCTAssertFalse(app.staticTexts["settings.helper.maintenanceStatus"].exists)
+        setup.click()
+        let setupCancel = app.buttons["取消"]
+        XCTAssertTrue(setupCancel.waitForExistence(timeout: Self.uiTimeoutSeconds))
+        XCTAssertTrue(app.staticTexts["使用当前 App 提供的版本安装、更新或修复助手。已有配置和显示名称记录会保留；更新或修复前需先断开受管接口。操作需要 macOS 管理员授权。"].exists)
+        setupCancel.click()
+        XCTAssertFalse(app.staticTexts["等待管理员授权并安装或修复助手…"].exists)
+        scroll.scroll(byDeltaX: 0, deltaY: -500)
+        app.buttons["settings.helper.uninstall"].click()
+        let cancel = app.buttons["取消"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: Self.uiTimeoutSeconds))
+        XCTAssertTrue(app.staticTexts["助手服务将停止并移除，配置及显示名称记录会保留。重新安装前无法导入配置。"].exists)
+        let confirmationImage = XCTAttachment(screenshot: app.screenshot())
+        confirmationImage.name = "helper-uninstall-confirmation"
+        confirmationImage.lifetime = .keepAlways
+        add(confirmationImage)
+        cancel.click()
+        XCTAssertTrue(app.buttons["settings.helper.uninstall"].isEnabled)
+        XCTAssertFalse(app.staticTexts["等待管理员授权并执行维护…"].exists)
+
     }
 
     @MainActor
