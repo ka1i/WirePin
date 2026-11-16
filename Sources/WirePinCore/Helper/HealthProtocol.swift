@@ -54,7 +54,10 @@ public struct HealthRequest: Codable, Equatable, Sendable {
 public struct HealthSuccess: Codable, Equatable, Sendable {
     /// Reported by the helper; this value is not proof of the peer's code identity.
     public let helperEffectiveUID: UInt32
-    public init(helperEffectiveUID: UInt32) { self.helperEffectiveUID = helperEffectiveUID }
+    public let runtimeVersions: WireGuardRuntimeVersions?
+    public init(helperEffectiveUID: UInt32, runtimeVersions: WireGuardRuntimeVersions? = nil) {
+        self.helperEffectiveUID = helperEffectiveUID; self.runtimeVersions = runtimeVersions
+    }
 }
 
 public enum HealthOutcome: Codable, Equatable, Sendable {

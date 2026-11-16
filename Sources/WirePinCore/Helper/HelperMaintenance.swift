@@ -23,17 +23,19 @@ public struct HelperDiagnosticReport: Codable, Equatable, Sendable {
     public let identityMatches: Bool?
     public let installedRevision: String?
     public let events: [HelperDiagnosticEvent]
+    public let runtimeVersions: WireGuardRuntimeVersions?
 
     public init(installation: HelperInstallationCondition, registration: HelperRegistration,
-                identityMatches: Bool? = nil, installedRevision: String? = nil, events: [HelperDiagnosticEvent] = []) {
+                identityMatches: Bool? = nil, installedRevision: String? = nil, events: [HelperDiagnosticEvent] = [], runtimeVersions: WireGuardRuntimeVersions? = nil) {
         self.installation = installation
         self.registration = registration
         self.identityMatches = identityMatches
         self.installedRevision = installedRevision
         self.events = Array(events.suffix(32))
+        self.runtimeVersions = runtimeVersions
     }
 
-    private enum CodingKeys: String, CodingKey { case installation, registration, identityMatches, installedRevision, events }
+    private enum CodingKeys: String, CodingKey { case installation, registration, identityMatches, installedRevision, events, runtimeVersions }
     public init(from decoder: any Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         installation = try fields.decode(HelperInstallationCondition.self, forKey: .installation)
@@ -41,6 +43,7 @@ public struct HelperDiagnosticReport: Codable, Equatable, Sendable {
         identityMatches = try fields.decodeIfPresent(Bool.self, forKey: .identityMatches)
         installedRevision = try fields.decodeIfPresent(String.self, forKey: .installedRevision)
         events = try fields.decode([HelperDiagnosticEvent].self, forKey: .events)
+        runtimeVersions = try fields.decodeIfPresent(WireGuardRuntimeVersions.self, forKey: .runtimeVersions)
         guard events.count <= 32, installedRevision.map({ value in
             value.utf8.count == 40 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
         }) ?? true else { throw HelperProtocolError.invalidRequest }

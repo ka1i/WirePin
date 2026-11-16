@@ -17,7 +17,8 @@ final class FirstInstallerTests: XCTestCase {
         } }
         let dependencies = HelperInstallationTransaction.Dependencies(
             validateIdentity: { _ in }, executablePath: { fixture.source.path }, validateStagedHelper: { _, _ in },
-            launchctl: { try fixture.launch.run($0) }, cancelled: { false })
+            launchctl: { try fixture.launch.run($0) }, cancelled: { false },
+            prepareRuntime: InstallFixture.prepareRuntime)
         let outcome = HelperInstallationTransaction(rootDirectoryFD: fixture.rootFD,
             expectedOwner: getuid(), dependencies: dependencies).repair(fixture.request).outcome
         XCTAssertEqual(outcome, .rollbackIncomplete)
@@ -38,7 +39,8 @@ final class FirstInstallerTests: XCTestCase {
         try manager.moveItem(at: fixture.helper, to: stage.appendingPathComponent("old-helper"))
         let dependencies = HelperInstallationTransaction.Dependencies(
             validateIdentity: { _ in }, executablePath: { fixture.source.path }, validateStagedHelper: { _, _ in },
-            launchctl: { try fixture.launch.run($0) }, cancelled: { false })
+            launchctl: { try fixture.launch.run($0) }, cancelled: { false },
+            prepareRuntime: InstallFixture.prepareRuntime)
         let transaction = HelperInstallationTransaction(rootDirectoryFD: fixture.rootFD,
             expectedOwner: getuid(), dependencies: dependencies)
         fixture.launch.bootstrapFails.withLock { $0 = true }
@@ -68,7 +70,8 @@ final class FirstInstallerTests: XCTestCase {
         let dependencies = HelperInstallationTransaction.Dependencies(
             validateIdentity: { _ in }, executablePath: { fixture.source.path },
             validateStagedHelper: { _, _ in throw FileSystemError.failed },
-            launchctl: { try fixture.launch.run($0) }, cancelled: { false })
+            launchctl: { try fixture.launch.run($0) }, cancelled: { false },
+            prepareRuntime: InstallFixture.prepareRuntime)
         let outcome = HelperInstallationTransaction(rootDirectoryFD: fixture.rootFD,
             expectedOwner: getuid(), dependencies: dependencies).repair(fixture.request).outcome
         XCTAssertEqual(outcome, .failed)
@@ -86,7 +89,8 @@ final class FirstInstallerTests: XCTestCase {
         let dependencies = HelperInstallationTransaction.Dependencies(
             validateIdentity: { _ in }, executablePath: { fixture.source.path },
             validateStagedHelper: { _, _ in nestedOutcome.withLock { $0 = fixture.install() } },
-            launchctl: { try fixture.launch.run($0) }, cancelled: { false })
+            launchctl: { try fixture.launch.run($0) }, cancelled: { false },
+            prepareRuntime: InstallFixture.prepareRuntime)
         let outcome = HelperInstallationTransaction(rootDirectoryFD: fixture.rootFD,
             expectedOwner: getuid(), dependencies: dependencies).install(fixture.request).outcome
         let second = nestedOutcome.withLock { $0 }
@@ -94,6 +98,29 @@ final class FirstInstallerTests: XCTestCase {
         XCTAssertEqual(second, .occupied)
     }
 
+    func testPreparationFailureCleansRuntimeFilesThatFailedValidation() throws {
+        let fixture = try InstallFixture()
+        let outcome = fixture.install(prepareRuntime: { path in
+            let file = URL(fileURLWithPath: path).appendingPathComponent("wg")
+            try Data("unfinished runtime".utf8).write(to: file)
+            guard chmod(file.path, 0o666) == 0 else { throw POSIXError(.EIO) }
+            throw WireGuardRuntimeError.invalid
+        })
+        XCTAssertEqual(outcome, .failed)
+        let stage = fixture.helper.deletingLastPathComponent()
+            .appendingPathComponent("." + fixture.request.installation.serviceLabel + ".install")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stage.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.helper.path))
+        XCTAssertFalse(fixture.launch.bootstrapCalled.withLock { $0 })
+    }
+
+
+    func testInstallsRuntimeAlongsideHelper() throws {
+        let fixture = try InstallFixture()
+        XCTAssertEqual(fixture.install(), .installed)
+        let runtime = fixture.binding.deletingLastPathComponent().appendingPathComponent("tools")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: runtime.appendingPathComponent("manifest.json").path))
+    }
     func testInstallsTrustedBinaryFixedPlistAndNamespaceBindingOnlyOnce() throws {
         let fixture = try InstallFixture()
         XCTAssertEqual(fixture.install(), .installed)
@@ -356,17 +383,21 @@ final class InstallFixture: @unchecked Sendable {
         binding = root.appendingPathComponent("Library/Application Support/WirePin.InstallProbe1/identity.json")
     }
 
-    func install(owner: uid_t? = nil) -> FirstInstallOutcome {
+    func install(owner: uid_t? = nil, prepareRuntime: @escaping @Sendable (String) throws -> Void = InstallFixture.prepareRuntime) -> FirstInstallOutcome {
         let fixture = self
         let source = self.source.path
         let launch = self.launch
         let dependencies = HelperInstallationTransaction.Dependencies(validateIdentity: { _ in
             if fixture.rejectIdentity.withLock({ $0 }) { throw HelperTrustError.codeIdentity }
-        }, executablePath: { source }, validateStagedHelper: { _, _ in }, launchctl: { try launch.run($0) }, cancelled: { fixture.cancelled.withLock { $0 } })
+        }, executablePath: { source }, validateStagedHelper: { _, _ in }, launchctl: { try launch.run($0) }, cancelled: { fixture.cancelled.withLock { $0 } }, prepareRuntime: prepareRuntime)
         return HelperInstallationTransaction(rootDirectoryFD: rootFD, expectedOwner: owner ?? getuid(), dependencies: dependencies).install(request).outcome
     }
 
     deinit { close(rootFD); try? FileManager.default.removeItem(at: root) }
+
+    static func prepareRuntime(at path: String) throws {
+        try Data("{}".utf8).write(to: URL(fileURLWithPath: path).appendingPathComponent("manifest.json"))
+    }
 }
 
 final class InstallLaunchFixture: Sendable {

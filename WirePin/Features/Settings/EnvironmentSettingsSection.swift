@@ -1,4 +1,5 @@
 import SwiftUI
+import WirePinCore
 
 struct EnvironmentSettingsSection: View {
     let tools: HomebrewToolsModel
@@ -19,8 +20,11 @@ struct EnvironmentSettingsSection: View {
                             Text(helperStatus.label).font(.caption.weight(.semibold)).foregroundStyle(helperStatus.tone.color)
                         }
                     }
-                    Text(helper.description)
-                        .font(.caption).foregroundStyle(.secondary).padding(.leading, 28)
+                    Text(helperDescription)
+                        .font(.caption)
+                        .foregroundStyle(helper.displayState == .responding && helper.runtimeVersions == nil
+                                         ? StatusTone.warning.color : .secondary)
+                        .padding(.leading, 28)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("settings.helper.status")
                 }
@@ -80,10 +84,17 @@ struct EnvironmentSettingsSection: View {
             }
         }
         .task(id: refreshID) { copyFeedback = nil; await tools.refresh() }
-        .task { await helper.refresh() }
     }
 
     private var helperStatus: HelperServiceStatus { helper.serviceStatus }
+
+    private var helperDescription: String {
+        guard helper.displayState == .responding else { return helper.description }
+        guard let versions = helper.runtimeVersions else {
+            return "助手运行依赖不可用，请使用安装修复。"
+        }
+        return "助手身份验证通过 · wg \(versions.wireGuardTools) · wireguard-go \(versions.wireguardGo)"
+    }
 
     private var indicator: (title: String, icon: String, color: Color) {
         switch tools.state {

@@ -48,6 +48,7 @@ struct HelperDiagnosticContent {
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
         let revision = Bundle.main.url(forResource: "GitRevision", withExtension: "txt")
             .flatMap { try? String(contentsOf: $0, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines) }
+        let runtime = report.runtimeVersions
 
         let systemVersion = ProcessInfo.processInfo.operatingSystemVersionString
             .replacingOccurrences(of: "Version ", with: "", options: .anchored)
@@ -63,6 +64,11 @@ struct HelperDiagnosticContent {
                 身份：\(identity)
                 助手版本：\(report.installedRevision ?? "尚未确认")
                 健康检查：\(health.description)
+                """),
+            Section(title: "WireGuard Tools", content: """
+                wg：\(runtime?.wireGuardTools ?? "尚未确认")
+                wg-quick：\(runtime?.wireGuardTools ?? "尚未确认")
+                wireguard-go：\(runtime?.wireguardGo ?? "尚未确认")
                 """),
             Section(title: "最近服务事件", content: events.isEmpty ? "暂无可用事件" : events.joined(separator: "\n"))
         ]

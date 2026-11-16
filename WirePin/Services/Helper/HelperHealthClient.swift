@@ -6,6 +6,7 @@ struct HelperHealthObservation: Equatable, Sendable {
     let serviceInstanceID: UUID
     let sequence: UInt64
     let observedAt: ContinuousInstant
+    var runtimeVersions: WireGuardRuntimeVersions? = nil
 }
 
 actor HelperHealthClient {
@@ -169,7 +170,7 @@ actor HelperHealthClient {
                         throw HelperClientError.invalidReply
                     }
                     let observation = HelperHealthObservation(requestID: pending.requestID,
-                        serviceInstanceID: reply.serviceInstanceID, sequence: reply.sequence, observedAt: instant)
+                        serviceInstanceID: reply.serviceInstanceID, sequence: reply.sequence, observedAt: instant, runtimeVersions: health.runtimeVersions)
                     finish(.success(observation), retireConnection: false)
                 }
             } catch {

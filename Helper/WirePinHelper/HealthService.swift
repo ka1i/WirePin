@@ -27,11 +27,14 @@ final class HealthService: Sendable {
     private let bootSessionID: UUID
     private let helperEffectiveUID: UInt32
     private let now: @Sendable () throws -> UInt64
+    private let runtimeVersions: @Sendable () -> WireGuardRuntimeVersions?
 
-    init(bootSessionID: UUID, helperEffectiveUID: UInt32, now: @escaping @Sendable () throws -> UInt64) {
+    init(bootSessionID: UUID, helperEffectiveUID: UInt32, now: @escaping @Sendable () throws -> UInt64,
+         runtimeVersions: @escaping @Sendable () -> WireGuardRuntimeVersions? = { nil }) {
         self.bootSessionID = bootSessionID
         self.helperEffectiveUID = helperEffectiveUID
         self.now = now
+        self.runtimeVersions = runtimeVersions
     }
 
     func handle(_ data: Data) throws -> Data {
@@ -62,7 +65,7 @@ final class HealthService: Sendable {
                 return record.reply
             }
 
-            let reply = try issue(.success(HealthSuccess(helperEffectiveUID: helperEffectiveUID)),
+            let reply = try issue(.success(HealthSuccess(helperEffectiveUID: helperEffectiveUID, runtimeVersions: runtimeVersions())),
                                   requestID: request.requestID, state: &state)
             if state.insertionOrder.count == Self.terminalRecordCapacity {
                 let oldest = state.insertionOrder.removeFirst()

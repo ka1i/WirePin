@@ -20,6 +20,7 @@ struct HelperMaintenanceService {
             let event: HelperDiagnosticEvent = result.outcome == .completed
                 ? (request.operation == .repair ? .repaired : request.operation == .restart ? .restarted : .uninstalled) : .failed
             try? HelperDiagnosticJournal.append(event, in: binding)
+
         }
         return result
     }
@@ -134,6 +135,9 @@ struct HelperMaintenanceService {
             }
         }
 
+        if let binding = directories.binding, try binding.exists("tools") {
+            result += try WireGuardRuntimeInstaller.entries(in: binding, name: "tools")
+        }
         return result
     }
 
@@ -173,7 +177,11 @@ struct HelperMaintenanceService {
                 plistMatches = actual == expected
             }
             return HelperDiagnosticReport(installation: !residueExists && helperExists && identityExists && plistMatches && identityMatches == true ? .installed : .needsRepair,
-                                          registration: registration, identityMatches: identityMatches, installedRevision: binding?.revision, events: events)
+                                          registration: registration, identityMatches: identityMatches, installedRevision: binding?.revision, events: events,
+                                          runtimeVersions: directories.binding.flatMap { directory in
+                                              guard let path = try? OwnedDirectory.path(directory.fd) else { return nil }
+                                              return try? WireGuardRuntime.load(directory: URL(fileURLWithPath: path + "/tools"), owner: expectedOwner).versions
+                                          })
         } catch {
             return HelperDiagnosticReport(installation: .unknown, registration: registration, events: events)
         }

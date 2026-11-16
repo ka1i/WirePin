@@ -6,6 +6,22 @@ import WirePinCore
 @testable import WirePinHelper
 
 final class HelperMaintenanceServiceTests: XCTestCase {
+    func testRepairRemovesIncompleteRuntimeResidue() throws {
+        let fixture = try InstallFixture()
+        let stage = fixture.helper.deletingLastPathComponent()
+            .appendingPathComponent("." + fixture.request.installation.serviceLabel + ".install")
+        let runtime = stage.appendingPathComponent("tools")
+        try FileManager.default.createDirectory(at: runtime, withIntermediateDirectories: true,
+                                              attributes: [.posixPermissions: 0o700])
+        let file = runtime.appendingPathComponent("wg")
+        try Data("unfinished runtime".utf8).write(to: file)
+        XCTAssertEqual(chmod(file.path, 0o666), 0)
+        XCTAssertEqual(transaction(fixture).repair(try replacement(fixture)).outcome, .installed)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stage.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.helper.path))
+    }
+
+
     func testUnifiedSetupInstallsWithOrWithoutStagingResidue() throws {
         for hasResidue in [false, true] {
             let fixture = try InstallFixture()
@@ -274,7 +290,7 @@ final class HelperMaintenanceServiceTests: XCTestCase {
         .init(validateIdentity: { _ in
             if fixture.rejectIdentity.withLock({ $0 }) { throw HelperTrustError.codeIdentity }
         }, executablePath: { fixture.source.path }, validateStagedHelper: { _, _ in },
-        launchctl: { try fixture.launch.run($0) }, cancelled: { fixture.cancelled.withLock { $0 } })
+        launchctl: { try fixture.launch.run($0) }, cancelled: { fixture.cancelled.withLock { $0 } }, prepareRuntime: InstallFixture.prepareRuntime)
     }
 
     private func transaction(_ fixture: InstallFixture) -> HelperInstallationTransaction {

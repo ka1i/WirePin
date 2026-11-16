@@ -18,6 +18,7 @@ final class HelperHealthModel {
     /// Retained during periodic checks; explicit invalidation clears the result.
     private(set) var lastCompletedState: State?
     private(set) var installationPresence: HelperInstallationPresence = .unknown
+    private(set) var runtimeVersions: WireGuardRuntimeVersions?
     private(set) var showsCheckProgress = false
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var consecutiveFailures = 0
@@ -73,6 +74,7 @@ final class HelperHealthModel {
         state = .unchecked
         lastCompletedState = nil
         installationPresence = .unknown
+        runtimeVersions = nil
     }
 
     func recheck() async {
@@ -121,13 +123,14 @@ final class HelperHealthModel {
         }
         do {
             try Task.checkCancellation()
-            _ = try await check()
+            let observation = try await check()
             guard generation == self.generation else { return }
             try Task.checkCancellation()
             consecutiveFailures = 0
             installationPresence = inspectInstallation()
             state = .responding
             lastCompletedState = state
+            runtimeVersions = observation.runtimeVersions
             nextAutomaticCheckAt = now().advanced(by: Self.healthyCheckInterval)
         } catch is CancellationError {
             guard generation == self.generation else { return }

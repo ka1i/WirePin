@@ -12,6 +12,7 @@ struct HelperInstallationTransaction {
         let validateStagedHelper: @Sendable (String, ExactCodeIdentity) throws -> Void
         let launchctl: @Sendable ([String]) throws -> Int32
         let cancelled: @Sendable () -> Bool
+        var prepareRuntime: @Sendable (String) throws -> Void = { try WireGuardRuntimeInstaller.prepare(at: $0) }
         static var live: Self {
             Self(validateIdentity: { request in
                 try RunningCodeIdentity.validateSelf(against: request.helper)
@@ -89,7 +90,7 @@ struct HelperInstallationTransaction {
                 try existingBinding?.verify(restricted: true)
             } else { existingBinding = nil }
             let bindingHasInstallation = try existingBinding.map {
-                try $0.exists("identity.json")
+                try $0.exists("identity.json") || $0.exists("tools")
             } ?? false
             replacing = allowReplacement && (wasRegistered || helperExists || daemonExists || bindingHasInstallation)
             if try tools.exists("." + label + ".install") {
@@ -120,6 +121,9 @@ struct HelperInstallationTransaction {
             // Stage identity separately when preserving an existing records directory.
             let identityParent = existingBinding == nil ? binding : staging
             let identity = try identityParent.write("identity.json", data: JSONEncoder().encode(HelperTrustBinding(request: request)), mode: 0o600)
+            let runtime = try staging.makeDirectory("tools", mode: 0o700)
+            try dependencies.prepareRuntime(try OwnedDirectory.path(staging.fd) + "/tools")
+            let runtimeEntries = try WireGuardRuntimeInstaller.entries(in: staging, name: "tools").dropLast()
             try checkCancellation()
             try root.verify(); try library.verify(); try support.verify(); try daemons.verify(); try tools.verify()
             // Preserve earlier rollback generations until this replacement is registered.
@@ -127,11 +131,12 @@ struct HelperInstallationTransaction {
             if replacing {
                 // Validate all replacement targets before stopping the service or moving any file.
                 let targets: [(OwnedDirectory, String, String)] = [(tools, label, "old-helper"), (daemons, label + ".plist", "old-daemon")]
-                    + (existingBinding == nil ? [] : [(binding, "identity.json", "old-identity")])
+                    + (existingBinding == nil ? [] : [(binding, "identity.json", "old-identity"), (binding, "tools", "old-tools")])
                 var originals: [(OwnedFileSystemEntry, OwnedDirectory, String, String)] = []
                 for (parent, name, backupName) in targets where try parent.exists(name) {
-                    try parent.validateFile(name)
-                    originals.append((try OwnedFileSystemEntry(parent: parent, name: name, directory: false), parent, name, backupName))
+                    if name == "tools" { _ = try WireGuardRuntimeInstaller.entries(in: parent, name: name) }
+                    else { try parent.validateFile(name) }
+                    originals.append((try OwnedFileSystemEntry(parent: parent, name: name, directory: name == "tools"), parent, name, backupName))
                 }
                 if wasRegistered && !stopAttempted {
                     stopAttempted = true
@@ -153,6 +158,9 @@ struct HelperInstallationTransaction {
                 created.append(newBindingDirectory)
             } else { try identity.publish(to: binding, name: "identity.json") }
             created.append(identity)
+            try runtime.publish(to: binding, name: "tools")
+            created.append(runtime)
+            created.append(contentsOf: runtimeEntries.reversed())
             guard fsync(binding.fd) == 0, fsync(tools.fd) == 0, fsync(daemons.fd) == 0, fsync(support.fd) == 0 else {
                 throw FileSystemError.failed
             }
@@ -169,6 +177,11 @@ struct HelperInstallationTransaction {
             // must leave the registered installation intact, since rollback is no longer possible.
             do {
                 for (entry, _, _) in backups {
+                    if entry.directory {
+                        for child in try WireGuardRuntimeInstaller.entries(in: entry.parent, name: entry.name).dropLast() {
+                            guard child.remove() else { return receipt(request, .rollbackIncomplete) }
+                        }
+                    }
                     guard entry.remove() else { return receipt(request, .rollbackIncomplete) }
                 }
                 try Self.removeStagingDirectory(in: tools, installation: installation)
@@ -293,7 +306,7 @@ struct HelperInstallationTransaction {
         guard fsync(tools.fd) == 0 else { throw FileSystemError.failed }
     }
 
-    private static let backupNames = ["old-helper", "old-daemon", "old-identity"]
+    private static let backupNames = ["old-helper", "old-daemon", "old-identity", "old-tools"]
 
     /// Ordinary incomplete files are disposable; rollback generations are not.
     private static func prepareStagingDirectory(in tools: OwnedDirectory, installation: HelperInstallation) throws -> Bool {
@@ -327,7 +340,7 @@ struct HelperInstallationTransaction {
         let generation = try previous.makeDirectory(UUID().uuidString, mode: 0o700)
         let directory = try previous.child(generation.name)
         for name in names {
-            let entry = try OwnedFileSystemEntry(parent: staging, name: name, directory: false)
+            let entry = try OwnedFileSystemEntry(parent: staging, name: name, directory: name == "old-tools")
             try entry.publish(to: directory, name: name)
         }
         guard fsync(directory.fd) == 0, fsync(previous.fd) == 0, fsync(staging.fd) == 0 else { throw FileSystemError.failed }
