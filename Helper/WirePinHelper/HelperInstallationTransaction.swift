@@ -13,6 +13,11 @@ struct HelperInstallationTransaction {
         let launchctl: @Sendable ([String]) throws -> Int32
         let cancelled: @Sendable () -> Bool
         var prepareRuntime: @Sendable (String) throws -> Void = { try WireGuardRuntimeInstaller.prepare(at: $0) }
+        var stopTunnels: @Sendable (HelperInstallation, String?) throws -> Void = { _, _ in }
+        var verifyTunnelAbsence: @Sendable (String) throws -> Void = { path in
+            try WireGuardRuntime.load(directory: URL(fileURLWithPath: path)).requireNoRunningInterfaces()
+        }
+
         static var live: Self {
             Self(validateIdentity: { request in
                 try RunningCodeIdentity.validateSelf(against: request.helper)
@@ -20,7 +25,10 @@ struct HelperInstallationTransaction {
             }, executablePath: { try RunningCodeIdentity.executablePath() },
                  validateStagedHelper: { try RunningCodeIdentity.validateStatic(path: $0, against: $1) },
                  launchctl: { try BoundedProcess.run(executable: "/bin/launchctl", arguments: $0) },
-                 cancelled: { false })
+                 cancelled: { false }, stopTunnels: { installation, runtimePath in
+                    let store = ConfigurationStore(installation: installation, lockOperations: false)
+                    try TunnelService(environment: TunnelEngine(installation: installation, lockOperations: false, runtimeDirectory: runtimePath.map { URL(fileURLWithPath: $0) }).environment(store: store)).stopAll()
+                 })
         }
     }
 
@@ -129,6 +137,9 @@ struct HelperInstallationTransaction {
             // Preserve earlier rollback generations until this replacement is registered.
             if retainedBackups { try Self.archiveBackups(in: staging) }
             if replacing {
+                let stagedRuntime = try OwnedDirectory.path(staging.fd) + "/tools"
+                // Updating service files requires an idle runtime; never disconnect on the user's behalf.
+                try dependencies.verifyTunnelAbsence(stagedRuntime)
                 // Validate all replacement targets before stopping the service or moving any file.
                 let targets: [(OwnedDirectory, String, String)] = [(tools, label, "old-helper"), (daemons, label + ".plist", "old-daemon")]
                     + (existingBinding == nil ? [] : [(binding, "identity.json", "old-identity"), (binding, "tools", "old-tools")])
@@ -192,6 +203,8 @@ struct HelperInstallationTransaction {
             outcome = .failed
         } catch Failure.serviceRegistration {
             outcome = .failed
+        } catch TunnelFailure.busy {
+            outcome = .occupied
         } catch HelperOperationLock.Failure.busy {
             outcome = .occupied
         } catch FileSystemError.occupied {

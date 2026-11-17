@@ -6,16 +6,18 @@
 //
 
 import SwiftUI
+import WirePinCore
 
 @main
 struct WirePinApp: App {
     @NSApplicationDelegateAdaptor(AppLifecycle.self) private var lifecycle
     @State private var workspaceSelection: WorkspaceSelection?
     @State private var placement = WorkspaceWindowPlacement()
+    @State private var model = ApplicationModel.shared
 
     var body: some Scene {
         Window("隧舟 WirePin", id: "workspace") {
-            WorkspaceView(selection: $workspaceSelection, onWindowAttached: placement.attach)
+            WorkspaceView(selection: $workspaceSelection, onWindowAttached: placement.attach, model: model)
                 .windowFullScreenBehavior(.enabled)
         }
         .defaultSize(width: WorkspaceWindowMetrics.minimumFrameWidth, height: WorkspaceWindowMetrics.minimumFrameHeight)
@@ -28,13 +30,15 @@ struct WirePinApp: App {
         }
 
         MenuBarExtra(isInserted: .constant(!AppLifecycle.isTestHost)) {
-            MenuBarPanel(selection: $workspaceSelection)
+            MenuBarPanel(selection: $workspaceSelection, model: model)
         } label: {
-            Image("WirePinMenuBarIcon")
-                .renderingMode(.template)
-                .accessibilityLabel("WirePin")
-                .accessibilityIdentifier("menu.status")
+            MenuBarStatusLabel(state: model.tunnel.state, tone: statusTone)
         }
         .menuBarExtraStyle(.window)
+    }
+
+    private var statusTone: StatusTone {
+        StatusTone.tunnel(for: model.tunnel.state, observation: model.statusObservation,
+            health: model.helper.health.displayState)
     }
 }

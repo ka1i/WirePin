@@ -17,6 +17,13 @@ struct StatusFeedbackTests {
         #expect(health.statusTone == .warning)
     }
 
+    @Test func rejectedIdentityIsDifferentFromAnUnreachableHelper() async {
+        let health = HelperHealthModel { throw HelperClientError.peerRejected }
+        await health.refresh()
+        #expect(health.statusTone == .error)
+        #expect(StatusTone.tunnel(for: .unknown, observation: .pending, health: health.displayState) == .warning)
+    }
+
     @Test func cancelledInstallationIsNeutral() async {
         let health = HelperHealthModel { throw HelperClientError.timedOut }
         let installation = HelperModel(health: health) { _ in throw HelperInstallError.authorizationCancelled }
@@ -33,6 +40,21 @@ struct StatusFeedbackTests {
             await installation.run(.repair)
             #expect(installation.statusTone == tone)
         }
+    }
+
+    @Test func anUnknownSnapshotWithFailureTextStaysUnconfirmed() async {
+        let model = ApplicationModel(perform: { _ in
+            TunnelSnapshot(state: .unknown, failure: "运行记录未能保存，请重新检测。")
+        })
+        await model.refresh()
+        #expect(model.feedback?.tone == .warning)
+        let menu = MenuBarPresentation(helperStatus: .init(health: .responding, installation: .present),
+            listState: .loaded, configurationCount: 0, feedback: model.feedback)
+        guard case .notice(let notice) = menu.content else {
+            Issue.record("An unconfirmed runtime result must remain visible")
+            return
+        }
+        #expect(notice.tone == .warning)
     }
 
     @Test func savedImportStaysAWarningUntilItAppearsInTheList() async throws {

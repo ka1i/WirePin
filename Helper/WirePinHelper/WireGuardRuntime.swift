@@ -12,6 +12,13 @@ struct WireGuardRuntime {
     var wgQuick: URL { directory.appendingPathComponent("wg-quick") }
     var bash: URL { directory.appendingPathComponent("bash") }
 
+    func requireNoRunningInterfaces() throws {
+        let interfaces = try Self.execute(wg, ["show", "interfaces"])
+        guard interfaces.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw TunnelFailure.busy
+        }
+    }
+
     static func load(directory: URL, owner: uid_t = 0) throws -> Self {
         let held = try OwnedDirectory(fd: open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC), owner: owner)
         let manifest = try JSONDecoder().decode([String: String].self, from: held.read("manifest.json", maximumBytes: 65_536))

@@ -3,11 +3,17 @@ import WirePinCore
 
 struct ConfigurationDetailView: View {
     let configuration: StoredConfiguration
+    let model: ApplicationModel
     @State private var copiedPublicKey = false
 
     var body: some View {
         PageScrollView {
-            Text(configuration.displayName.value).font(.title2.weight(.semibold)).lineLimit(1)
+            ConfigurationHeader(
+                name: configuration.displayName.value,
+                status: model.state(for: configuration.interfaceName).title,
+                symbol: statusSymbol, tone: model.statusTone(for: configuration.interfaceName),
+                actionTitle: model.actionTitle(configuration.interfaceName), canOperate: model.canOperate(configuration.interfaceName)
+            ) { Task { await model.toggle(configuration.interfaceName) } }
             ConfigurationGroup(title: "接口") {
                 ConfigurationField("接口") { mono(configuration.interfaceName.value) }
                 ConfigurationField("公钥", hint: "本机接口的公钥，供远端配置节点时使用。") {
@@ -33,6 +39,41 @@ struct ConfigurationDetailView: View {
         }
         .onChange(of: configuration.publicKey) { _, _ in copiedPublicKey = false }
         .accessibilityIdentifier("workspace.configuration.detail")
+    }
+
+    private var statusSymbol: String {
+        switch model.state(for: configuration.interfaceName) {
+        case .active: "checkmark.circle.fill"
+        case .failed: "exclamationmark.circle"
+        case .unknown: "questionmark.circle"
+        case .connecting, .disconnecting, .switching: "circle.dotted"
+        case .inactive: "circle"
+        }
+    }
+}
+
+struct ConfigurationHeader: View {
+    let name: String
+    let status: String
+    let symbol: String
+    let tone: StatusTone
+    let actionTitle: String
+    let canOperate: Bool
+    let action: () -> Void
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Text(name).font(.title2.weight(.semibold)).lineLimit(1).layoutPriority(1)
+            Label(status, systemImage: symbol)
+                .font(.system(size: 12, weight: .medium)).foregroundStyle(tone.color)
+                .fixedSize()
+            Button(actionTitle, action: action)
+                .buttonStyle(.borderedProminent).controlSize(.regular)
+                .frame(minWidth: 90).disabled(!canOperate)
+                .accessibilityIdentifier("configuration.connection.toggle")
+            Spacer(minLength: 0)
+        }
+        .padding(.bottom, 2)
     }
 }
 

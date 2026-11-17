@@ -11,6 +11,20 @@ struct WireGuardRuntimeTests {
         }
     }
 
+    @Test(arguments: ["", "utun7", "failure"])
+    func absentRecoveryRequiresConfirmedEmptyRuntime(interfaces: String) throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let command = interfaces == "failure" ? "exit 1" : "printf '%s' '\(interfaces)'"
+        let wg = root.appendingPathComponent("wg")
+        try Data(("#!/bin/sh\n" + command + "\n").utf8).write(to: wg)
+        #expect(chmod(wg.path, 0o500) == 0)
+        let runtime = WireGuardRuntime(directory: root, versions: .init(wireGuardTools: "test", wireguardGo: "test", bash: "5"))
+        if interfaces.isEmpty { try runtime.requireNoRunningInterfaces() }
+        else { #expect(throws: (any Error).self) { try runtime.requireNoRunningInterfaces() } }
+    }
+
     @Test func preparesLocalHomebrewRuntimeWithoutInstallingService() throws {
         guard FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/wg") else { return }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

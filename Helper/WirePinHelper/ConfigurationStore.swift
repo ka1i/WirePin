@@ -11,16 +11,30 @@ final class ConfigurationStore: Sendable {
     private let lock = NSLock()
     private let rootDirectoryFD: Int32?
     private let expectedOwner: uid_t
+    private let lockOperations: Bool
     private let installation: HelperInstallation
     private let synchronizeDirectory: @Sendable (Int32) -> Bool
 
     init(installation: HelperInstallation = try! HelperInstallation(appIdentifier: HelperServiceIdentity.appIdentifier),
-         rootDirectoryFD: Int32? = nil, expectedOwner: uid_t = 0,
+         rootDirectoryFD: Int32? = nil, expectedOwner: uid_t = 0, lockOperations: Bool = true,
          synchronizeDirectory: @escaping @Sendable (Int32) -> Bool = { fsync($0) == 0 }) {
         self.installation = installation
         self.rootDirectoryFD = rootDirectoryFD
         self.expectedOwner = expectedOwner
+        self.lockOperations = lockOperations
         self.synchronizeDirectory = synchronizeDirectory
+    }
+
+    /// Runtime discovery needs names even when a saved file cannot currently be parsed.
+    func interfaceNames() throws -> [InterfaceName] {
+        try lock.withLock {
+            let operation = try acquireOperationLock()
+            defer { withExtendedLifetime(operation) {} }
+            guard let (directory, _) = try directory(create: false) else { return [] }
+            guard flock(directory.fd, LOCK_EX) == 0 else { throw ConfigurationFailureCode.storageUnavailable }
+            defer { _ = flock(directory.fd, LOCK_UN) }
+            return try configurationFiles(directory).compactMap { try? InterfaceName(String($0.dropLast(5))) }
+        }
     }
 
     func list(validateRequest: () throws -> Void = {}) throws -> ConfigurationList {
@@ -111,6 +125,28 @@ final class ConfigurationStore: Sendable {
         }
     }
 
+    /// Reads the current source for a validated execution snapshot.
+    func readSource(_ name: InterfaceName) throws -> Data {
+        try withConfigurationDirectory(name) { try readExisting(name, in: $0) }
+    }
+
+    private func withConfigurationDirectory<T>(_ name: InterfaceName, _ body: (OwnedDirectory) throws -> T) throws -> T {
+        try lock.withLock {
+            let operation = try acquireOperationLock()
+            defer { withExtendedLifetime(operation) {} }
+            guard let (directory, _) = try directory(create: false) else { throw ConfigurationFailureCode.notFound }
+            // Coordinate separate store instances as well as callers of this instance.
+            guard flock(directory.fd, LOCK_EX) == 0 else { throw ConfigurationFailureCode.storageUnavailable }
+            defer { _ = flock(directory.fd, LOCK_UN) }
+            return try body(directory)
+        }
+    }
+
+    private func readExisting(_ name: InterfaceName, in directory: OwnedDirectory) throws -> Data {
+        guard try directory.exists(name.value + ".conf") else { throw ConfigurationFailureCode.notFound }
+        return try read(name.value + ".conf", in: directory)
+    }
+
     private func requireUniqueDisplayName(_ candidate: ConfigurationDisplayName, excluding excluded: InterfaceName?, files: [String]) throws {
         for file in files {
             guard let name = try? InterfaceName(String(file.dropLast(5))), name != excluded else { continue }
@@ -129,6 +165,7 @@ final class ConfigurationStore: Sendable {
     }
 
     private func acquireOperationLock() throws -> HelperOperationLock? {
+        guard lockOperations else { return nil }
         do {
             let fd = rootDirectoryFD.map { fcntl($0, F_DUPFD_CLOEXEC, 0) }
                 ?? open("/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)

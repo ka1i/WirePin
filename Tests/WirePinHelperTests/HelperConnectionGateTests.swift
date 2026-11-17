@@ -5,6 +5,23 @@ import WirePinCore
 @testable import WirePinHelper
 
 final class HelperConnectionGateTests: XCTestCase {
+    func testNewControlConnectionDoesNotWaitBehindConfigurationIO() throws {
+        let barrier = ConnectionGateReadBarrier(blockNext: false)
+        let context = try ConnectionGateContext(barrier: barrier)
+        let existing = try XCTUnwrap(context.gate.admit(effectiveUID: 501))
+        XCTAssertTrue(context.gate.beginRequest(connection: existing))
+        let drained = expectation(description: "health finishes")
+        barrier.arm()
+        context.gate.enqueueHealth(connection: existing, request: try context.request()) { _ in drained.fulfill() }
+        XCTAssertEqual(barrier.started.wait(timeout: .now() + 1), .success)
+        let admitted = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            if context.gate.admit(effectiveUID: 501) != nil { admitted.signal() }
+        }
+        XCTAssertEqual(admitted.wait(timeout: .now() + 1), .success)
+        barrier.release.signal()
+        wait(for: [drained], timeout: 2)
+    }
     func testConfigurationRequestsUseAuthenticatedAdmissionAndBindingRevocation() throws {
         let context = try ConnectionGateContext()
         let connection = try XCTUnwrap(context.gate.admit(effectiveUID: 501))
@@ -295,7 +312,7 @@ private final class ConnectionGateContext: Sendable {
     let files: ConfigurationStoreFixture
     let boot = UUID(uuidString: "CD966BB8-E8C7-4218-A7AF-15ECF31D8C2A")!
 
-    init(failClock: Bool = false, barrier: ConnectionGateReadBarrier? = nil) throws {
+    init(failClock: Bool = false, barrier: ConnectionGateReadBarrier? = nil, tunnels: TunnelService? = nil) throws {
         files = try ConfigurationStoreFixture()
         let initial = try HelperTrustBinding.decode(from: bindingJSON())
         let observations = ConnectionGateObservations(binding: initial)
@@ -311,7 +328,7 @@ private final class ConnectionGateContext: Sendable {
                 guard let value else { throw HelperTrustError.invalidBinding }
                 return value
             }
-        }, service: service, configurationService: ConfigurationService(store: files.store(), bootSessionID: boot, now: { 100 }), onRevoke: { observations.revocations.withLock { $0 += 1 } })
+        }, service: service, configurationService: ConfigurationService(store: files.store(), bootSessionID: boot, now: { 100 }), tunnelService: tunnels, onRevoke: { observations.revocations.withLock { $0 += 1 } })
     }
 
     func request() throws -> Data {

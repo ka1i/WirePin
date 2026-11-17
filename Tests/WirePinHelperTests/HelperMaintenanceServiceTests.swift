@@ -6,21 +6,34 @@ import WirePinCore
 @testable import WirePinHelper
 
 final class HelperMaintenanceServiceTests: XCTestCase {
-    func testRepairRemovesIncompleteRuntimeResidue() throws {
+    func testInitialSetupDoesNotRequireStoppingExistingInterfaces() throws {
         let fixture = try InstallFixture()
-        let stage = fixture.helper.deletingLastPathComponent()
-            .appendingPathComponent("." + fixture.request.installation.serviceLabel + ".install")
-        let runtime = stage.appendingPathComponent("tools")
-        try FileManager.default.createDirectory(at: runtime, withIntermediateDirectories: true,
-                                              attributes: [.posixPermissions: 0o700])
-        let file = runtime.appendingPathComponent("wg")
-        try Data("unfinished runtime".utf8).write(to: file)
-        XCTAssertEqual(chmod(file.path, 0o666), 0)
-        XCTAssertEqual(transaction(fixture).repair(try replacement(fixture)).outcome, .installed)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: stage.path))
+        var dependencies = dependencies(fixture)
+        dependencies.verifyTunnelAbsence = { _ in throw TunnelFailure.busy }
+        let service = HelperMaintenanceService(rootDirectoryFD: fixture.rootFD, expectedOwner: getuid(), dependencies: dependencies)
+        let result = service.perform(.init(operation: .repair, authorization: fixture.request))
+        XCTAssertEqual(result.outcome, .completed)
         XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.helper.path))
+        XCTAssertFalse(fixture.launch.bootoutCalled.withLock { $0 })
     }
 
+    func testRuntimeResidueStillRequiresIdleBeforeReplacement() throws {
+        let fixture = try InstallFixture()
+        XCTAssertEqual(fixture.install(), .installed)
+        for file in [fixture.helper, fixture.daemon, fixture.binding] {
+            try FileManager.default.removeItem(at: file)
+        }
+        fixture.launch.registered.withLock { $0 = false }
+        let manifest = fixture.binding.deletingLastPathComponent().appendingPathComponent("tools/manifest.json")
+        let original = try Data(contentsOf: manifest)
+        var dependencies = dependencies(fixture)
+        dependencies.verifyTunnelAbsence = { _ in throw TunnelFailure.busy }
+        let service = HelperMaintenanceService(rootDirectoryFD: fixture.rootFD, expectedOwner: getuid(), dependencies: dependencies)
+        let result = service.perform(.init(operation: .repair, authorization: fixture.request))
+        XCTAssertEqual(result.outcome, .busy)
+        XCTAssertEqual(try Data(contentsOf: manifest), original)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.helper.path))
+    }
 
     func testUnifiedSetupInstallsWithOrWithoutStagingResidue() throws {
         for hasResidue in [false, true] {
@@ -50,6 +63,60 @@ final class HelperMaintenanceServiceTests: XCTestCase {
         XCTAssertFalse(fixture.launch.bootstrapCalled.withLock { $0 })
     }
 
+    func testRepairRemovesIncompleteRuntimeResidue() throws {
+        let fixture = try InstallFixture()
+        let stage = fixture.helper.deletingLastPathComponent()
+            .appendingPathComponent("." + fixture.request.installation.serviceLabel + ".install")
+        let runtime = stage.appendingPathComponent("tools")
+        try FileManager.default.createDirectory(at: runtime, withIntermediateDirectories: true,
+                                              attributes: [.posixPermissions: 0o700])
+        let file = runtime.appendingPathComponent("wg")
+        try Data("unfinished runtime".utf8).write(to: file)
+        XCTAssertEqual(chmod(file.path, 0o666), 0)
+        XCTAssertEqual(transaction(fixture).repair(try replacement(fixture)).outcome, .installed)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stage.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.helper.path))
+    }
+
+    func testRepairVerifiesIdleRuntimeWithoutStoppingTunnels() throws {
+        let fixture = try InstallFixture()
+        XCTAssertEqual(fixture.install(), .installed)
+        var dependencies = HelperInstallationTransaction.Dependencies(validateIdentity: { _ in },
+            executablePath: { fixture.source.path }, validateStagedHelper: { _, _ in },
+            launchctl: { try fixture.launch.run($0) }, cancelled: { false }, prepareRuntime: InstallFixture.prepareRuntime, verifyTunnelAbsence: { _ in })
+        let stopped = Mutex(false)
+        dependencies.stopTunnels = { _, runtimePath in
+            guard let runtimePath, FileManager.default.fileExists(atPath: runtimePath + "/manifest.json") else { throw POSIXError(.ENOENT) }
+            stopped.withLock { $0 = true }
+        }
+        let service = HelperInstallationTransaction(rootDirectoryFD: fixture.rootFD, expectedOwner: getuid(), dependencies: dependencies)
+        XCTAssertEqual(service.repair(try replacement(fixture)).outcome, .installed)
+        XCTAssertFalse(stopped.withLock { $0 })
+    }
+    func testRestartPreservesRunningTunnel() throws {
+        let fixture = try InstallFixture()
+        XCTAssertEqual(fixture.install(), .installed)
+        var dependencies = dependencies(fixture)
+        let live = Mutex(true)
+        dependencies.stopTunnels = { _, _ in live.withLock { $0 = false } }
+        let service = HelperMaintenanceService(rootDirectoryFD: fixture.rootFD, expectedOwner: getuid(), dependencies: dependencies)
+        XCTAssertEqual(service.perform(.init(operation: .restart, authorization: fixture.request)).outcome, .completed)
+        XCTAssertTrue(live.withLock { $0 })
+    }
+
+    func testRepairWithLiveInterfacePreservesInstallation() throws {
+        let fixture = try InstallFixture()
+        XCTAssertEqual(fixture.install(), .installed)
+        let oldBinary = try Data(contentsOf: fixture.helper)
+        let oldBinding = try Data(contentsOf: fixture.binding)
+        var dependencies = dependencies(fixture)
+        dependencies.verifyTunnelAbsence = { _ in throw TunnelFailure.busy }
+        let transaction = HelperInstallationTransaction(rootDirectoryFD: fixture.rootFD, expectedOwner: getuid(), dependencies: dependencies)
+        XCTAssertNotEqual(transaction.repair(try replacement(fixture)).outcome, .installed)
+        XCTAssertEqual(try Data(contentsOf: fixture.helper), oldBinary)
+        XCTAssertEqual(try Data(contentsOf: fixture.binding), oldBinding)
+        XCTAssertTrue(fixture.launch.registered.withLock { $0 })
+    }
 
     func testRepairReplacesBindingAndBinaryButPreservesConfigurationRecords() throws {
         let fixture = try InstallFixture()
@@ -65,6 +132,35 @@ final class HelperMaintenanceServiceTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: fixture.helper), Data("new trusted binary".utf8))
         XCTAssertEqual(try HelperTrustBinding.decode(from: Data(contentsOf: fixture.binding)).revision, request.revision)
         XCTAssertEqual(try Data(contentsOf: record), Data("display name record".utf8))
+    }
+
+    func testRepairDoesNotRequireLoadingAMissingRecoveryDirectory() throws {
+        let fixture = try InstallFixture()
+        XCTAssertEqual(fixture.install(), .installed)
+        try FileManager.default.removeItem(at: fixture.binding.deletingLastPathComponent())
+        var dependencies = dependencies(fixture)
+        dependencies.stopTunnels = { _, _ in throw TunnelFailure.unconfirmed }
+        let verified = Mutex(false)
+        dependencies.verifyTunnelAbsence = { path in
+            XCTAssertTrue(FileManager.default.fileExists(atPath: path + "/manifest.json"))
+            verified.withLock { $0 = true }
+        }
+        let transaction = HelperInstallationTransaction(rootDirectoryFD: fixture.rootFD, expectedOwner: getuid(), dependencies: dependencies)
+        XCTAssertEqual(transaction.repair(try replacement(fixture)).outcome, .installed)
+        XCTAssertTrue(verified.withLock { $0 })
+    }
+
+    func testMissingRecoveryDirectoryWithLiveTunnelsCannotBeRebuilt() throws {
+        let fixture = try InstallFixture()
+        XCTAssertEqual(fixture.install(), .installed)
+        let binary = try Data(contentsOf: fixture.helper)
+        try FileManager.default.removeItem(at: fixture.binding.deletingLastPathComponent())
+        var dependencies = dependencies(fixture)
+        dependencies.verifyTunnelAbsence = { _ in throw TunnelFailure.unconfirmed }
+        let transaction = HelperInstallationTransaction(rootDirectoryFD: fixture.rootFD, expectedOwner: getuid(), dependencies: dependencies)
+        XCTAssertNotEqual(transaction.repair(try replacement(fixture)).outcome, .installed)
+        XCTAssertEqual(try Data(contentsOf: fixture.helper), binary)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.binding.path))
     }
 
     func testRepairRecreatesEntireMissingIdentityDirectory() throws {
@@ -290,7 +386,7 @@ final class HelperMaintenanceServiceTests: XCTestCase {
         .init(validateIdentity: { _ in
             if fixture.rejectIdentity.withLock({ $0 }) { throw HelperTrustError.codeIdentity }
         }, executablePath: { fixture.source.path }, validateStagedHelper: { _, _ in },
-        launchctl: { try fixture.launch.run($0) }, cancelled: { fixture.cancelled.withLock { $0 } }, prepareRuntime: InstallFixture.prepareRuntime)
+        launchctl: { try fixture.launch.run($0) }, cancelled: { fixture.cancelled.withLock { $0 } }, prepareRuntime: InstallFixture.prepareRuntime, verifyTunnelAbsence: { _ in })
     }
 
     private func transaction(_ fixture: InstallFixture) -> HelperInstallationTransaction {

@@ -47,6 +47,14 @@ struct ConfigurationStoreTests {
         #expect(!FileManager.default.fileExists(atPath: fixture.file("wg0.conf").path))
     }
 
+    @Test func runtimeNamesDoNotRequireParseableConfiguration() throws {
+        let fixture = try ConfigurationStoreFixture(); defer { fixture.clean() }
+        _ = try fixture.store().importConfiguration(fixture.source, name: InterfaceName("wg0"))
+        try Data("malformed configuration".utf8).write(to: fixture.file("wg1.conf"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fixture.file("wg1.conf").path)
+        #expect(try fixture.store().interfaceNames().map(\.value).sorted() == ["wg0", "wg1"])
+    }
+
     @Test func duplicateDisplayNameIsRejected() throws {
         let fixture = try ConfigurationStoreFixture(); defer { fixture.clean() }
         let store = fixture.store()
@@ -54,6 +62,19 @@ struct ConfigurationStoreTests {
         #expect(throws: ConfigurationFailureCode.displayNameConflict) {
             try store.importConfiguration(fixture.source, name: InterfaceName("wg1"), displayName: ConfigurationDisplayName("office"))
         }
+    }
+
+    @Test func maintenanceCanReadWhileHoldingTheOuterReservation() throws {
+        let fixture = try ConfigurationStoreFixture()
+        defer { fixture.clean() }
+        let toolsURL = fixture.root.appendingPathComponent("Library/PrivilegedHelperTools")
+        try FileManager.default.createDirectory(at: toolsURL, withIntermediateDirectories: false)
+        let tools = try OwnedDirectory(fd: open(toolsURL.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC), owner: getuid())
+        let reservation = try HelperOperationLock(directory: tools, exclusive: true)
+        defer { withExtendedLifetime(reservation) {} }
+        #expect(throws: ConfigurationFailureCode.storageUnavailable) { try fixture.store().list() }
+        let store = ConfigurationStore(rootDirectoryFD: fixture.fd, expectedOwner: getuid(), lockOperations: false)
+        #expect(try store.list().configurations.isEmpty)
     }
 
     @Test(arguments: ["private/etc", "Library/Application Support/WirePin"])

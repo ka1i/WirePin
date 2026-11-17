@@ -22,18 +22,21 @@ final class HelperConnectionGate: Sendable {
     }
     private let state = Mutex(State())
     private let io = DispatchQueue(label: "com.ixayda.WirePin.helper.requests")
+    private let tunnelRequests = DispatchQueue(label: "com.ixayda.WirePin.helper.tunnel-requests", attributes: .concurrent)
     private let binding: HelperTrustBinding
     private let loadBinding: @Sendable () throws -> HelperTrustBinding
     private let service: HealthService
     private let configurationService: ConfigurationService
+    private let tunnelService: TunnelService?
     private let onRevoke: @Sendable () -> Void
 
     init(binding: HelperTrustBinding, loadBinding: @escaping @Sendable () throws -> HelperTrustBinding,
-         service: HealthService, configurationService: ConfigurationService, onRevoke: @escaping @Sendable () -> Void) {
+         service: HealthService, configurationService: ConfigurationService, tunnelService: TunnelService? = nil, onRevoke: @escaping @Sendable () -> Void) {
         self.binding = binding
         self.loadBinding = loadBinding
         self.service = service
         self.configurationService = configurationService
+        self.tunnelService = tunnelService
         self.onRevoke = onRevoke
     }
 
@@ -46,10 +49,9 @@ final class HelperConnectionGate: Sendable {
             return true
         }
         guard reserved else { return nil }
-        return io.sync {
-            guard verifyBinding(), isConnected(identifier) else { return nil }
-            return identifier
-        }
+        // Admission must not wait behind a long configuration read or runtime sample.
+        guard verifyBinding(), isConnected(identifier) else { return nil }
+        return identifier
     }
 
     func disconnect(_ identifier: UUID) { state.withLock { _ = $0.connections.remove(identifier) } }
@@ -97,6 +99,15 @@ final class HelperConnectionGate: Sendable {
                 finishRequest(connection: connection)
                 completion(response)
             } catch { disconnect(connection); finishRequest(connection: connection); completion(nil) }
+        }
+    }
+
+    func enqueueTunnel(connection: UUID, request: Data, completion: @escaping @Sendable (Data?) -> Void) {
+        let work = RequestData(request)
+        tunnelRequests.async { [self] in
+            defer { finishRequest(connection: connection) }
+            guard isConnected(connection), verifyBinding(), let tunnelService, case .request(let data) = work else { completion(nil); return }
+            completion(try? tunnelService.handle(data))
         }
     }
 
@@ -151,13 +162,13 @@ final class HelperListener: NSObject, NSXPCListenerDelegate, Sendable {
 
     init(listener: NSXPCListener, binding: HelperTrustBinding,
          loadBinding: @escaping @Sendable () throws -> HelperTrustBinding,
-         service: HealthService, configurationService: ConfigurationService, onStop: @escaping @Sendable () -> Void) throws {
+         service: HealthService, configurationService: ConfigurationService, tunnelService: TunnelService? = nil, onStop: @escaping @Sendable () -> Void) throws {
         state = OSAllocatedUnfairLock(uncheckedState: State(listener: listener))
         requirement = try binding.app.requirementString()
         managedUID = binding.managedUID
         self.onStop = onStop
         super.init()
-        let gate = HelperConnectionGate(binding: binding, loadBinding: loadBinding, service: service, configurationService: configurationService,
+        let gate = HelperConnectionGate(binding: binding, loadBinding: loadBinding, service: service, configurationService: configurationService, tunnelService: tunnelService,
                                         onRevoke: { [weak self] in self?.stop() })
         state.withLockUnchecked { $0.gate = gate }
         listener.setConnectionCodeSigningRequirement(requirement)
@@ -199,7 +210,8 @@ final class HelperListener: NSObject, NSXPCListenerDelegate, Sendable {
         }
     }
 
-    fileprivate func handle(connection identifier: UUID, request: Data, configuration: Bool, reply: @escaping @Sendable (Data) -> Void) {
+    fileprivate enum Method { case health, configuration, tunnel }
+    fileprivate func handle(connection identifier: UUID, request: Data, method: Method, reply: @escaping @Sendable (Data) -> Void) {
         let authorized = state.withLockUnchecked { state in
             guard !state.stopped, let connection = state.connections[identifier] else { return false }
             return connection.effectiveUserIdentifier == managedUID
@@ -212,8 +224,11 @@ final class HelperListener: NSObject, NSXPCListenerDelegate, Sendable {
             let active = self.state.withLockUnchecked { !$0.stopped && $0.connections[identifier] != nil }
             if active { reply(response) }
         }
-        if configuration { gate.enqueueConfiguration(connection: identifier, request: request, completion: completion) }
-        else { gate.enqueueHealth(connection: identifier, request: request, completion: completion) }
+        switch method {
+        case .configuration: gate.enqueueConfiguration(connection: identifier, request: request, completion: completion)
+        case .health: gate.enqueueHealth(connection: identifier, request: request, completion: completion)
+        case .tunnel: gate.enqueueTunnel(connection: identifier, request: request, completion: completion)
+        }
     }
 
     private func close(_ identifier: UUID) {
@@ -237,9 +252,12 @@ private final class HelperEndpoint: NSObject, HelperXPCProtocol, Sendable {
     private let identifier: UUID
     init(owner: HelperListener, identifier: UUID) { self.owner = owner; self.identifier = identifier }
     func configuration(_ request: Data, withReply reply: @escaping @Sendable (Data) -> Void) {
-        owner.handle(connection: identifier, request: request, configuration: true, reply: reply)
+        owner.handle(connection: identifier, request: request, method: .configuration, reply: reply)
     }
     func health(_ request: Data, withReply reply: @escaping @Sendable (Data) -> Void) {
-        owner.handle(connection: identifier, request: request, configuration: false, reply: reply)
+        owner.handle(connection: identifier, request: request, method: .health, reply: reply)
+    }
+    func tunnel(_ request: Data, withReply reply: @escaping @Sendable (Data) -> Void) {
+        owner.handle(connection: identifier, request: request, method: .tunnel, reply: reply)
     }
 }

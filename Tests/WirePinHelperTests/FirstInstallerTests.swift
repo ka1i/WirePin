@@ -18,7 +18,7 @@ final class FirstInstallerTests: XCTestCase {
         let dependencies = HelperInstallationTransaction.Dependencies(
             validateIdentity: { _ in }, executablePath: { fixture.source.path }, validateStagedHelper: { _, _ in },
             launchctl: { try fixture.launch.run($0) }, cancelled: { false },
-            prepareRuntime: InstallFixture.prepareRuntime)
+            prepareRuntime: InstallFixture.prepareRuntime, verifyTunnelAbsence: { _ in })
         let outcome = HelperInstallationTransaction(rootDirectoryFD: fixture.rootFD,
             expectedOwner: getuid(), dependencies: dependencies).repair(fixture.request).outcome
         XCTAssertEqual(outcome, .rollbackIncomplete)
@@ -40,7 +40,7 @@ final class FirstInstallerTests: XCTestCase {
         let dependencies = HelperInstallationTransaction.Dependencies(
             validateIdentity: { _ in }, executablePath: { fixture.source.path }, validateStagedHelper: { _, _ in },
             launchctl: { try fixture.launch.run($0) }, cancelled: { false },
-            prepareRuntime: InstallFixture.prepareRuntime)
+            prepareRuntime: InstallFixture.prepareRuntime, verifyTunnelAbsence: { _ in })
         let transaction = HelperInstallationTransaction(rootDirectoryFD: fixture.rootFD,
             expectedOwner: getuid(), dependencies: dependencies)
         fixture.launch.bootstrapFails.withLock { $0 = true }
@@ -71,7 +71,7 @@ final class FirstInstallerTests: XCTestCase {
             validateIdentity: { _ in }, executablePath: { fixture.source.path },
             validateStagedHelper: { _, _ in throw FileSystemError.failed },
             launchctl: { try fixture.launch.run($0) }, cancelled: { false },
-            prepareRuntime: InstallFixture.prepareRuntime)
+            prepareRuntime: InstallFixture.prepareRuntime, verifyTunnelAbsence: { _ in })
         let outcome = HelperInstallationTransaction(rootDirectoryFD: fixture.rootFD,
             expectedOwner: getuid(), dependencies: dependencies).repair(fixture.request).outcome
         XCTAssertEqual(outcome, .failed)
@@ -90,7 +90,7 @@ final class FirstInstallerTests: XCTestCase {
             validateIdentity: { _ in }, executablePath: { fixture.source.path },
             validateStagedHelper: { _, _ in nestedOutcome.withLock { $0 = fixture.install() } },
             launchctl: { try fixture.launch.run($0) }, cancelled: { false },
-            prepareRuntime: InstallFixture.prepareRuntime)
+            prepareRuntime: InstallFixture.prepareRuntime, verifyTunnelAbsence: { _ in })
         let outcome = HelperInstallationTransaction(rootDirectoryFD: fixture.rootFD,
             expectedOwner: getuid(), dependencies: dependencies).install(fixture.request).outcome
         let second = nestedOutcome.withLock { $0 }
@@ -113,7 +113,6 @@ final class FirstInstallerTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.helper.path))
         XCTAssertFalse(fixture.launch.bootstrapCalled.withLock { $0 })
     }
-
 
     func testInstallsRuntimeAlongsideHelper() throws {
         let fixture = try InstallFixture()
@@ -383,7 +382,8 @@ final class InstallFixture: @unchecked Sendable {
         binding = root.appendingPathComponent("Library/Application Support/WirePin.InstallProbe1/identity.json")
     }
 
-    func install(owner: uid_t? = nil, prepareRuntime: @escaping @Sendable (String) throws -> Void = InstallFixture.prepareRuntime) -> FirstInstallOutcome {
+    func install(owner: uid_t? = nil,
+                 prepareRuntime: @escaping @Sendable (String) throws -> Void = InstallFixture.prepareRuntime) -> FirstInstallOutcome {
         let fixture = self
         let source = self.source.path
         let launch = self.launch

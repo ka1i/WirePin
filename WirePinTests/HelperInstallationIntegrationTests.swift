@@ -18,7 +18,6 @@ struct HelperInstallationIntegrationTests {
             var info = stat()
             try #require(lstat(path, &info) != 0 && errno == ENOENT, "Probe namespace must start empty")
         }
-        let installationScript = try HelperInstallBootstrap.script(helperURL: prepared.helper, request: request)
         var attempted = false
         defer {
             let paths = [installation.helperPath, installation.daemonPath, installation.bindingDirectoryPath]
@@ -28,17 +27,16 @@ struct HelperInstallationIntegrationTests {
             }
         }
         attempted = true
-        let output = try HelperInstallBootstrap.authorize(installationScript)
-        let receipt = try HelperInstallBootstrap.decodeReceipt(output, requestID: request.requestID)
-        try #require(receipt.outcome == .installed)
+        let receipt = try maintain(.repair, helper: prepared.helper, authorization: request)
+        try #require(receipt.outcome == .completed)
 
         let client = try HelperHealthClient(expectedHelper: request.helper, serviceName: installation.serviceLabel)
         let response = try await client.checkHealth()
         #expect(response.sequence > 0)
         await client.close()
 
-        let duplicate = try HelperInstallBootstrap.authorize(installationScript)
-        #expect(try HelperInstallBootstrap.decodeReceipt(duplicate, requestID: request.requestID).outcome == .occupied)
+        let repeated = try maintain(.repair, helper: prepared.helper, authorization: request)
+        #expect(repeated.outcome == .completed)
 
         let wrongHelper = try ExactCodeIdentity(signingIdentifier: HelperServiceIdentity.helperIdentifier, cdhash: String(repeating: "0", count: 40))
         let untrusted = try HelperHealthClient(expectedHelper: wrongHelper, serviceName: installation.serviceLabel)
@@ -87,8 +85,8 @@ struct HelperInstallationIntegrationTests {
         try #require(removed.outcome == .completed)
         #expect(removed.report?.installation == .absent)
         #expect(removed.report?.registration == .absent)
-        let reinstalled = try HelperInstallBootstrap.authorize(installationScript)
-        try #require(try HelperInstallBootstrap.decodeReceipt(reinstalled, requestID: request.requestID).outcome == .installed)
+        let reinstalled = try maintain(.repair, helper: prepared.helper, authorization: request)
+        try #require(reinstalled.outcome == .completed)
         let restored = try HelperConfigurationClient(expectedHelper: request.helper, serviceName: installation.serviceLabel)
         let retained = try await restored.list()
         #expect(retained.configurations.map(\.interfaceName.value) == ["wg0"])

@@ -20,7 +20,7 @@ struct HelperServiceStatusTests {
         #expect(health.serviceStatus == .needsRepair)
         #expect(health.statusTone == .warning)
         let menu = MenuBarPresentation(helperStatus: health.serviceStatus, listState: .unavailable,
-            configurationCount: 0)
+            configurationCount: 0, feedback: nil)
         guard case .notice(let notice) = menu.content else {
             Issue.record("Incomplete installation must offer repair")
             return
@@ -38,7 +38,7 @@ struct HelperServiceStatusTests {
         #expect(health.serviceStatus == .notInstalled)
         #expect(health.serviceStatus.label == "未安装")
         let menu = MenuBarPresentation(helperStatus: health.serviceStatus, listState: .unavailable,
-            configurationCount: 0)
+            configurationCount: 0, feedback: nil)
         guard case .notice(let notice) = menu.content else {
             Issue.record("Missing helper must have an actionable notice")
             return

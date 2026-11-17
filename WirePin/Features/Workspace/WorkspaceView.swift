@@ -5,9 +5,11 @@ struct WorkspaceView: View {
     @Binding var selection: WorkspaceSelection?
     var onWindowAttached: @MainActor (NSWindow) -> Void = { _ in }
     @State private var windowChromeHeight: CGFloat?
+    @State private var helperWasAvailable = false
     @State private var showsHelperSetup = false
-    @State private var configurations = ConfigurationWorkspaceModel()
-    @State private var helper = HelperModel()
+    var model: ApplicationModel = .shared
+    private var configurations: ConfigurationWorkspaceModel { model.configurations }
+    private var helper: HelperModel { model.helper }
 
     var body: some View {
         GeometryReader { _ in
@@ -28,15 +30,16 @@ struct WorkspaceView: View {
         )
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button { Task { await configurations.refresh() } } label: {
+                Button { Task { await configurations.refresh(); await model.refresh() } } label: {
                     Label("重新载入接口", systemImage: "arrow.clockwise")
                 }
                 .help("重新载入接口列表")
-                .disabled(configurations.listState == .loading || configurations.isImporting)
+                .disabled(configurations.listState == .loading || configurations.isImporting || model.submitting)
                 .accessibilityIdentifier("workspace.configurations.refresh")
             }
         }
         .task {
+            model.start()
             await configurations.refresh()
             if !AppLifecycle.isTestHost,
                let installation = try? HelperInstallation(appIdentifier: HelperServiceIdentity.appIdentifier) {
@@ -51,7 +54,10 @@ struct WorkspaceView: View {
             Text("管理 WireGuard 接口需要安装可信后端助手，并由 macOS 请求管理员授权。你也可以稍后使用设置中的“安装修复”。")
         }
         .onChange(of: helper.health.state) { _, state in
-            if state == .responding { Task { await configurations.refresh() } }
+            if state == .responding {
+                if !helperWasAvailable { Task { await configurations.refresh() } }
+                helperWasAvailable = true
+            } else if state != .checking { helperWasAvailable = false }
         }
         .onChange(of: configurations.lastImportedName) { _, name in
             if let name { selection = .interface(name) }
@@ -65,7 +71,15 @@ struct WorkspaceView: View {
         List(selection: $selection) {
             Section("接口") {
                 ForEach(configurations.configurations) { configuration in
-                    Label(configuration.displayName.value, systemImage: "network")
+                    HStack(spacing: 8) {
+                        Circle().fill(model.statusTone(for: configuration.interfaceName).color)
+                            .frame(width: 8, height: 8)
+                        Text(configuration.displayName.value).lineLimit(1)
+                        Spacer(minLength: 4)
+                        Text(model.state(for: configuration.interfaceName).title)
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                        .accessibilityElement(children: .combine)
                         .tag(WorkspaceSelection.interface(configuration.interfaceName.value))
                         .accessibilityIdentifier("workspace.interface." + configuration.interfaceName.value)
                 }
@@ -104,7 +118,8 @@ struct WorkspaceView: View {
             ConfigurationOverviewView(configurations: configurations, health: helper.health) { selection = .service }
         case .interface(let name):
             if let record = configurations.configurations.first(where: { $0.interfaceName.value == name }) {
-                ConfigurationDetailView(configuration: record)
+                ConfigurationDetailView(configuration: record, model: model)
+                    .id(record.id)
             } else {
                 ContentUnavailableView("配置不在当前列表中", systemImage: "network", description: Text("请重新载入接口列表。"))
             }

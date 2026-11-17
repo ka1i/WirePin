@@ -8,7 +8,7 @@ public enum ConfigurationLimits {
 public enum ConfigurationFailureCode: String, Codable, Sendable, Error {
     case invalidRequest, unsupportedVersion, unsupportedAction, messageTooLarge
     case deadlineExpired, deadlineOutOfRange, bootSessionMismatch, requestIDConflict, capacityExceeded
-    case invalidConfiguration, nameConflict, displayNameConflict, storageUnavailable, unconfirmed, unauthorized
+    case invalidConfiguration, nameConflict, displayNameConflict, storageUnavailable, unconfirmed, unauthorized, notFound
 
     public init(_ error: HelperProtocolError) {
         self = Self(rawValue: error.rawValue) ?? .invalidRequest

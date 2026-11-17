@@ -72,6 +72,7 @@ struct HelperMaintenanceService {
             }
             // Pin and validate all removal targets before stopping or deleting anything.
             let targets = try entries(authorization.installation, directories)
+            try dependencies.stopTunnels(authorization.installation, nil)
             if registration == .registered {
                 guard try dependencies.launchctl(["bootout", "system/" + authorization.installation.serviceLabel]) == 0,
                       self.registration(authorization.installation) == .absent else { return receipt(.unconfirmed, snapshot(authorization, directories)) }

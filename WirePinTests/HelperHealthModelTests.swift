@@ -212,6 +212,26 @@ struct HelperHealthModelTests {
         #expect(model.state == .failed(.transportFailure))
     }
 
+    @Test func aFailedHealthCheckKeepsItsWarningDuringTheNextPoll() async {
+        let (stream, continuation) = AsyncStream<Void>.makeStream()
+        let calls = Mutex(0)
+        let model = HelperHealthModel {
+            if calls.withLock({ $0 += 1; return $0 }) == 1 { throw HelperClientError.timedOut }
+            for await _ in stream { break }
+            return HelperHealthObservation(requestID: UUID(), serviceInstanceID: UUID(), sequence: 1,
+                observedAt: ContinuousInstant(bootSessionID: UUID(), continuousNanoseconds: 1))
+        }
+        await model.refresh()
+        let previousDescription = model.description
+        let next = Task { await model.refresh() }
+        while model.state != .checking { await Task.yield() }
+        #expect(model.description == previousDescription)
+        #expect(StatusTone.tunnel(for: .unknown, observation: .pending, health: model.displayState) == .warning)
+        continuation.yield(()); continuation.finish()
+        await next.value
+        #expect(StatusTone.tunnel(for: .unknown, observation: .pending, health: model.displayState) == .neutral)
+    }
+
     @Test func pollingPreservesTheLastResultUntilExplicitInvalidation() async {
         let (stream, continuation) = AsyncStream<Void>.makeStream()
         let calls = Mutex(0)

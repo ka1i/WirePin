@@ -201,7 +201,7 @@ final class ConfigurationWorkspaceModel {
         } else if let error = error as? ConfigurationClientError {
             switch error {
             case .rejected(.nameConflict), .rejected(.displayNameConflict),
-                 .rejected(.unconfirmed), .rejected(.deadlineExpired): tone = .warning
+                 .rejected(.notFound), .rejected(.unconfirmed), .rejected(.deadlineExpired): tone = .warning
             default: tone = .error
             }
         } else if let error = error as? ConfigurationImportFileError, error == .changed {

@@ -20,6 +20,8 @@ final class HelperHealthModel {
     private(set) var installationPresence: HelperInstallationPresence = .unknown
     private(set) var runtimeVersions: WireGuardRuntimeVersions?
     private(set) var showsCheckProgress = false
+    /// Invalidates runtime replies started before a health failure or service change.
+    @ObservationIgnored private(set) var availabilityRevision = 0
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var consecutiveFailures = 0
     @ObservationIgnored private var checkTask: Task<Void, Never>?
@@ -67,6 +69,7 @@ final class HelperHealthModel {
 
     func invalidate() {
         generation += 1
+        availabilityRevision += 1
         consecutiveFailures = 0
         checkTask?.cancel()
         nextAutomaticCheckAt = nil
@@ -139,7 +142,8 @@ final class HelperHealthModel {
             guard generation == self.generation else { return }
             guard !Task.isCancelled else { state = lastCompletedState ?? .unchecked; return }
             consecutiveFailures += 1
-                installationPresence = inspectInstallation()
+            availabilityRevision += 1
+            installationPresence = inspectInstallation()
             state = .failed(error as? HelperClientError ?? .transportFailure)
             lastCompletedState = state
             nextAutomaticCheckAt = now().advanced(by: Self.retryInterval)

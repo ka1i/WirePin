@@ -22,6 +22,21 @@ enum StatusTone: Equatable {
              .transportFailure, .clockFailure: .warning
         }
     }
+
+    @MainActor
+    static func tunnel(for state: TunnelState, observation: ApplicationModel.StatusObservation,
+                       health: HelperHealthModel.State) -> Self {
+        switch state {
+        case .inactive: .neutral
+        case .connecting, .disconnecting, .switching: .information
+        case .active: .success
+        case .failed: .error
+        case .unknown:
+            if case .failed = health { .warning }
+            else if observation != .pending { .warning }
+            else { .neutral }
+        }
+    }
 }
 
 struct StatusMessage: Equatable {

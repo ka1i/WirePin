@@ -64,6 +64,7 @@ struct HelperModelTests {
         let operation = Task { await model.run(.repair) }
         await gate.waitUntilStarted()
         #expect(model.isRunning)
+        #expect(ApplicationModel(helper: model).hasBlockingOperation)
         await model.run(.repair)
         #expect(await gate.count == 1)
         await gate.release()

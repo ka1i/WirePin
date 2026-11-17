@@ -49,6 +49,12 @@ final class WirePinUITests: XCTestCase {
             add(attachment)
             app.buttons["menu.quit"].typeKey(.escape, modifierFlags: [])
             XCTAssertTrue(panel.waitForNonExistence(timeout: Self.uiTimeoutSeconds))
+            let statusScreenshot = status.screenshot()
+            let statusAttachment = XCTAttachment(screenshot: statusScreenshot)
+            statusAttachment.name = "menu-status-live-\(name)-warning"
+            statusAttachment.lifetime = .keepAlways
+            add(statusAttachment)
+            XCTAssertGreaterThan(try orangeIconPixels(in: statusScreenshot), 12, "真实菜单栏应保留橙色 Logo，不能被系统转回单色")
         }
     }
 
@@ -239,7 +245,7 @@ final class WirePinUITests: XCTestCase {
         app.buttons["settings.helper.uninstall"].click()
         let cancel = app.buttons["取消"]
         XCTAssertTrue(cancel.waitForExistence(timeout: Self.uiTimeoutSeconds))
-        XCTAssertTrue(app.staticTexts["助手服务将停止并移除，配置及显示名称记录会保留。重新安装前无法导入配置。"].exists)
+        XCTAssertTrue(app.staticTexts["当前隧道将断开，助手及其运行工具将移除。配置及显示名称记录会保留。"].exists)
         let confirmationImage = XCTAttachment(screenshot: app.screenshot())
         confirmationImage.name = "helper-uninstall-confirmation"
         confirmationImage.lifetime = .keepAlways
@@ -459,6 +465,23 @@ final class WirePinUITests: XCTestCase {
         app.launchArguments = ["-ApplePersistenceIgnoreState", "YES", "-com.ixayda.wirepin.helper-setup-presented", "YES"]
         app.launchEnvironment["WIREPIN_UI_TEST_PREFERENCES"] = "fresh"
         return app
+    }
+
+    @MainActor
+    private func orangeIconPixels(in screenshot: XCUIScreenshot) throws -> Int {
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(data: screenshot.pngRepresentation))
+        var count = 0
+        // The icon occupies the leading part of the status item; exclude its title.
+        for y in 0..<bitmap.pixelsHigh {
+            for x in 0..<min(bitmap.pixelsWide / 3, bitmap.pixelsHigh * 2) {
+                // Screenshots can use a wide-gamut display profile; compare hue after converting to sRGB.
+                guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
+                color.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
+                if (0.03...0.17).contains(hue), saturation > 0.4, brightness > 0.45 { count += 1 }
+            }
+        }
+        return count
     }
 
     @MainActor

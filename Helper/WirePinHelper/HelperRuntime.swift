@@ -46,12 +46,15 @@ enum HelperRuntime {
                         bootSessionID: { try SystemContinuousClock.bootSessionID() },
                         now: { try SystemContinuousClock.continuousNanoseconds() }, serve: { binding, boot, uid, now in
                 let stopped = DispatchSemaphore(value: 0)
+                let configurations = ConfigurationStore(installation: installation)
+                let tunnels = TunnelService(environment: TunnelEngine(installation: installation).environment(store: configurations))
                 let service = HealthService(bootSessionID: boot, helperEffectiveUID: uid, now: now, runtimeVersions: {
                     try? WireGuardRuntime.load(directory: URL(fileURLWithPath: installation.bindingDirectoryPath + "/tools")).versions
                 })
                 let transport = try HelperListener(listener: NSXPCListener(machServiceName: installation.serviceLabel),
                                                    binding: binding, loadBinding: { try store.load() }, service: service,
-                                                   configurationService: ConfigurationService(store: ConfigurationStore(installation: installation), bootSessionID: boot, now: now),
+                                                   configurationService: ConfigurationService(store: configurations, bootSessionID: boot, now: now),
+                                                   tunnelService: tunnels,
                                                    onStop: { stopped.signal() })
                 HelperDiagnosticJournal.record(.started, installation: installation)
                 transport.activate()

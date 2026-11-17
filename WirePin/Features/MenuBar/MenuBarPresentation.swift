@@ -18,9 +18,20 @@ struct MenuBarPresentation: Equatable {
 
     let content: Content
 
+    static func summary(for snapshot: TunnelSnapshot) -> (state: TunnelState, subject: InterfaceName?) {
+        let state = snapshot.state == .failed && snapshot.active != nil ? TunnelState.active : snapshot.state
+        let subject: InterfaceName?
+        switch state {
+        case .inactive: subject = nil
+        case .connecting, .switching: subject = snapshot.target ?? snapshot.active?.name
+        default: subject = snapshot.active?.name ?? snapshot.target
+        }
+        return (state, subject)
+    }
+
     init(helperStatus: HelperServiceStatus, listState: ConfigurationWorkspaceModel.ListState,
          configurationCount: Int,
-         listError: String? = nil) {
+         listError: String? = nil, feedback: StatusMessage?) {
         switch helperStatus {
         case .unchecked, .checking:
             content = .checking
@@ -28,7 +39,10 @@ struct MenuBarPresentation: Equatable {
             content = .notice(Notice(title: helperStatus.headline, detail: helperStatus.detail, tone: helperStatus.tone))
         case .responding:
             let notice: Notice?
-            if let listError, listState == .unavailable {
+            if let feedback, !feedback.text.isEmpty {
+                notice = Notice(title: feedback.tone == .error ? "接口操作未完成" : "隧道状态提示",
+                                detail: feedback.text, tone: feedback.tone)
+            } else if let listError, listState == .unavailable {
                 notice = Notice(title: "接口列表未更新", detail: listError)
             } else {
                 notice = nil
