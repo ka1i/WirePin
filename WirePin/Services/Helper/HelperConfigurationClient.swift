@@ -45,6 +45,12 @@ actor HelperConfigurationClient {
         return record
     }
 
+    func details(_ name: InterfaceName) async throws -> ConfigurationDetails {
+        guard case .details(let details) = try await perform(.details(name)),
+              details.configuration.interfaceName == name else { throw HelperClientError.invalidReply }
+        return details
+    }
+
     private func perform(_ operation: ConfigurationOperation) async throws -> ConfigurationOutcome {
         try Task.checkCancellation()
         guard pending == nil else { throw HelperClientError.busy }

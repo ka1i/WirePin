@@ -9,8 +9,10 @@ struct MenuBarPanel: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        MenuBarPanelContent(presentation: presentation, summary: summary, rows: rows, toggle: toggle,
-            openWorkspace: openWorkspace, quit: { NSApp.terminate(nil) })
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            MenuBarPanelContent(presentation: presentation, summary: summary(at: context.date), rows: rows, toggle: toggle,
+                openWorkspace: openWorkspace, quit: { NSApp.terminate(nil) })
+        }
             .focusEffectDisabled(!showsKeyboardFocusRing)
             .onAppear {
                 NSApp.activate()
@@ -20,7 +22,6 @@ struct MenuBarPanel: View {
                 }
             }
             .onExitCommand { dismiss() }
-
     }
 
     private var presentation: MenuBarPresentation {
@@ -37,11 +38,13 @@ struct MenuBarPanel: View {
         }
     }
 
-    private var summary: MenuBarPanelContent.Summary {
+    private func summary(at date: Date) -> MenuBarPanelContent.Summary {
         let status = MenuBarPresentation.summary(for: model.tunnel)
         let name = status.subject
         let title = model.configurations.configurations.first { $0.interfaceName == name }?.displayName.value ?? name?.value
         return .init(state: status.state, subject: title, activeName: model.tunnel.active?.name,
+                     allowedAddresses: MenuBarPresentation.allowedAddresses(for: model.tunnel, statistics: model.statistics,
+                         unavailable: model.statisticsUnavailable, at: date),
                      canDisconnect: model.tunnel.active.map { model.canOperate($0.name) } ?? false)
     }
 
@@ -72,6 +75,7 @@ struct MenuBarPanelContent: View {
         let state: TunnelState
         let subject: String?
         let activeName: InterfaceName?
+        let allowedAddresses: String?
         let canDisconnect: Bool
     }
 
@@ -149,7 +153,11 @@ struct MenuBarPanelContent: View {
                 }
             }
             if let subject = summary.subject { Text(subject).foregroundStyle(.secondary).lineLimit(1) }
-
+            if let addresses = summary.allowedAddresses {
+                Text("允许地址：" + addresses).font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(.secondary).lineLimit(2)
+                    .help("活动接口的允许地址摘要，不代表全部系统路由。")
+            }
         }
         .font(.system(size: 12)).padding(.horizontal, 12).padding(.top, 5).padding(.bottom, 4)
     }

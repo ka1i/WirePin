@@ -64,7 +64,8 @@ final class MenuBarAppearanceTests: XCTestCase {
                 let content = MenuBarPanelContent(presentation: presentation,
                     summary: .init(state: connected ? .active : label == "failed" ? .failed : .inactive,
                         subject: connected ? "办公室接口名称很长时仍可操作" : nil,
-                        activeName: connected ? name : nil, canDisconnect: connected), rows: rows, toggle: { _ in }, openWorkspace: {}, quit: {})
+                        activeName: connected ? name : nil, allowedAddresses: connected ? "10.0.0.0/8、192.168.0.0/16" : nil,
+                        canDisconnect: connected), rows: rows, toggle: { _ in }, openWorkspace: {}, quit: {})
                     .environment(\.colorScheme, scheme)
                 let host = NSHostingView(rootView: content)
                 host.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)

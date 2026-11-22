@@ -5,6 +5,44 @@ import WirePinCore
 
 @MainActor
 struct MenuBarPresentationTests {
+    @Test func allowedAddressesUseOnlyTheCurrentRuntimeSample() throws {
+        let now = Date(timeIntervalSince1970: 100)
+        let name = try InterfaceName("wg0")
+        let active = ActiveTunnel(name: name, device: "utun1", revision: "saved-revision",
+                                  startedAt: now.addingTimeInterval(-20))
+        let snapshot = TunnelSnapshot(active: active, state: .active)
+        let key = Data(repeating: 1, count: 32).base64EncodedString()
+        let dump = "private\tpublic\t51820\toff\n\(key)\tsecret\t(none)\t10.8.0.0/16,::/0,192.168.0.0/16\t0\t0\t0\t0"
+        let sample = try TunnelStatistics(name: name, dump: dump, sampledAt: now)
+        #expect(MenuBarPresentation.allowedAddresses(for: snapshot, statistics: sample, unavailable: false, at: now) == "10.8.0.0/16、::/0…")
+        #expect(MenuBarPresentation.allowedAddresses(for: snapshot, statistics: sample, unavailable: true, at: now) == nil)
+        #expect(MenuBarPresentation.allowedAddresses(for: snapshot, statistics: sample, unavailable: false, at: now.addingTimeInterval(11)) == nil)
+        #expect(MenuBarPresentation.allowedAddresses(for: snapshot, statistics: sample, unavailable: false, at: now.addingTimeInterval(-1)) == nil)
+        #expect(MenuBarPresentation.allowedAddresses(for: .init(), statistics: sample, unavailable: false, at: now) == nil)
+        let other = try TunnelStatistics(name: InterfaceName("wg1"), dump: dump, sampledAt: now)
+        #expect(MenuBarPresentation.allowedAddresses(for: snapshot, statistics: other, unavailable: false, at: now) == nil)
+        let oldConnection = try TunnelStatistics(name: name, dump: dump, sampledAt: now.addingTimeInterval(-21))
+        #expect(MenuBarPresentation.allowedAddresses(for: snapshot, statistics: oldConnection, unavailable: false, at: now) == nil)
+        var unknown = snapshot
+        unknown.state = .unknown
+        #expect(MenuBarPresentation.allowedAddresses(for: unknown, statistics: sample, unavailable: false, at: now) == nil)
+    }
+
+    @Test func absentAllowedIPsAreUnknownRatherThanEmpty() throws {
+        let now = Date(timeIntervalSince1970: 100)
+        let name = try InterfaceName("wg0")
+        let snapshot = TunnelSnapshot(active: ActiveTunnel(name: name, device: "utun1", revision: "revision", startedAt: now.addingTimeInterval(-10)), state: .active)
+        let key = Data(repeating: 1, count: 32).base64EncodedString()
+        let sample = try TunnelStatistics(name: name, dump: "private\tpublic\t0\toff\n\(key)\tsecret\t(none)\t(none)\t0\t0\t0\t0", sampledAt: now)
+        #expect(MenuBarPresentation.allowedAddresses(for: snapshot, statistics: sample, unavailable: false, at: now) == "未设置")
+        var payload = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(sample)) as? [String: Any])
+        var peers = try #require(payload["peers"] as? [[String: Any]])
+        peers[0].removeValue(forKey: "allowedIPs")
+        payload["peers"] = peers
+        let unknown = try JSONDecoder().decode(TunnelStatistics.self, from: JSONSerialization.data(withJSONObject: payload))
+        #expect(MenuBarPresentation.allowedAddresses(for: snapshot, statistics: unknown, unavailable: false, at: now) == nil)
+    }
+
     @Test(arguments: [HelperHealthModel.State.unchecked, .checking, .responding])
     func initialUnconfirmedStatusDoesNotLookLikeAnError(_ health: HelperHealthModel.State) {
         #expect(StatusTone.tunnel(for: .unknown, observation: .pending, health: health) == .neutral)

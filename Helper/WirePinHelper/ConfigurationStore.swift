@@ -147,6 +147,19 @@ final class ConfigurationStore: Sendable {
         return try read(name.value + ".conf", in: directory)
     }
 
+    func details(_ name: InterfaceName, validateRequest: () throws -> Void = {}) throws -> ConfigurationDetails {
+        try withConfigurationDirectory(name) { directory in
+            try validateRequest()
+            let source = try readExisting(name, in: directory)
+            let displayName = try displayName(name)
+            let details: ConfigurationDetails
+            do { details = try ConfigurationDetails(interfaceName: name, displayName: displayName, source: source) }
+            catch { throw ConfigurationFailureCode.invalidConfiguration }
+            try validateRequest()
+            return details
+        }
+    }
+
     private func requireUniqueDisplayName(_ candidate: ConfigurationDisplayName, excluding excluded: InterfaceName?, files: [String]) throws {
         for file in files {
             guard let name = try? InterfaceName(String(file.dropLast(5))), name != excluded else { continue }

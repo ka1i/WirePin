@@ -46,7 +46,7 @@ public struct TunnelSnapshot: Codable, Equatable, Sendable {
 }
 
 public enum TunnelOperation: Codable, Equatable, Sendable {
-    case status, connect(InterfaceName), disconnect(InterfaceName), cancel(UUID), stopForExit
+    case status, statistics, connect(InterfaceName), disconnect(InterfaceName), cancel(UUID), stopForExit
 }
 public struct TunnelRequest: Codable, Sendable {
     public let version: ProtocolVersion
@@ -59,7 +59,7 @@ public struct TunnelRequest: Codable, Sendable {
     }
 }
 public enum TunnelFailure: String, Codable, Error, Sendable { case invalidRequest, busy, unavailable, unconfirmed, unauthorized }
-public enum TunnelOutcome: Codable, Sendable { case snapshot(TunnelSnapshot), failure(TunnelFailure) }
+public enum TunnelOutcome: Codable, Sendable { case snapshot(TunnelSnapshot), statistics(TunnelStatistics?), failure(TunnelFailure) }
 public struct TunnelReply: Codable, Sendable {
     public let requestID: UUID
     public let outcome: TunnelOutcome

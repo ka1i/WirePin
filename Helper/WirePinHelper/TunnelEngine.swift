@@ -11,7 +11,7 @@ struct TunnelEngine: Sendable {
     private var root: URL { URL(fileURLWithPath: installation.bindingDirectoryPath, isDirectory: true) }
 
     func environment(store: ConfigurationStore) -> TunnelService.Environment {
-        .init(load: load, save: save, source: { try store.readSource($0) }, start: start, stop: stop, running: running, discover: { try discover(store: store) },
+        .init(load: load, save: save, source: { try store.readSource($0) }, start: start, stop: stop, running: running, discover: { try discover(store: store) }, statistics: statistics,
               executionRevision: { try ConfigurationRevision.digest(ConfigurationRuntimeSource.render($0)) })
     }
 
@@ -188,6 +188,12 @@ struct TunnelEngine: Sendable {
         let actual = try WireGuardRuntime.execute(runtime.wg, ["show", current, "public-key"]).trimmingCharacters(in: .whitespacesAndNewlines)
         guard expected == actual else { throw TunnelFailure.unconfirmed }
         return true
+    }
+
+    func statistics(_ active: ActiveTunnel) throws -> TunnelStatistics? {
+        guard try running(active), let device = try device(for: active.name) ?? (active.device.isEmpty ? nil : active.device) else { return nil }
+        let output = try WireGuardRuntime.execute(runtime().wg, ["show", device, "dump"])
+        return try TunnelStatistics(name: active.name, dump: output)
     }
 
     private func sessionSource(_ name: InterfaceName) throws -> Data {

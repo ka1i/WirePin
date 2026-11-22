@@ -21,17 +21,23 @@ final class ApplicationModel {
     private var tunnelFailureFeedback: StatusMessage? {
         tunnel.failure.map { StatusMessage($0, tone: tunnel.state == .failed ? .error : .warning) }
     }
+    private(set) var statistics: TunnelStatistics?
+    private(set) var rates: TunnelTransferRates?
+    private(set) var statisticsUnavailable = false
     @ObservationIgnored private var watcher: Task<Void, Never>?
     @ObservationIgnored private var requestGeneration = 0
     @ObservationIgnored private let exitRecovery = ExitRecovery()
     @ObservationIgnored private let perform: @Sendable (TunnelOperation) async throws -> TunnelSnapshot
+    @ObservationIgnored private let sample: @Sendable () async throws -> TunnelStatistics?
 
     init(configurations: ConfigurationWorkspaceModel = ConfigurationWorkspaceModel(),
          helper: HelperModel = HelperModel(),
-         perform: @escaping @Sendable (TunnelOperation) async throws -> TunnelSnapshot = { try await HelperTunnelClient().perform($0) }) {
+         perform: @escaping @Sendable (TunnelOperation) async throws -> TunnelSnapshot = { try await HelperTunnelClient().perform($0) },
+         sample: @escaping @Sendable () async throws -> TunnelStatistics? = { try await HelperTunnelClient().statistics() }) {
         self.configurations = configurations
         self.helper = helper
         self.perform = perform
+        self.sample = sample
     }
 
     var hasBlockingOperation: Bool {
@@ -89,6 +95,7 @@ final class ApplicationModel {
         do {
             let latest = try await perform(.status)
             guard isCurrent(generation), availabilityRevision == helper.health.availabilityRevision else { return }
+            if latest.active?.name != tunnel.active?.name || latest.active?.startedAt != tunnel.active?.startedAt { statistics = nil; rates = nil }
             tunnel = latest
             statusObservation = .received
             feedback = tunnelFailureFeedback
@@ -99,7 +106,20 @@ final class ApplicationModel {
                 }
                 if notice.confirmed { try? exitRecovery.clear() }
             }
-
+            if tunnel.active != nil, tunnel.operationID == nil {
+                do {
+                    let next = try await sample()
+                    guard isCurrent(generation), availabilityRevision == helper.health.availabilityRevision else { return }
+                    if let next {
+                        guard next.name == tunnel.active?.name else { return }
+                        rates = TunnelTransferRates(previous: statistics, current: next)
+                        statistics = next; statisticsUnavailable = false
+                    } else { statisticsUnavailable = true }
+                } catch {
+                    guard isCurrent(generation), availabilityRevision == helper.health.availabilityRevision else { return }
+                    statisticsUnavailable = true
+                }
+            } else { statistics = nil; rates = nil; statisticsUnavailable = false }
         }
         catch {
             guard isCurrent(generation), availabilityRevision == helper.health.availabilityRevision else { return }
@@ -110,6 +130,7 @@ final class ApplicationModel {
     private func markStatusUnavailable() {
         requestGeneration += 1
         statusObservation = .failed
+        statisticsUnavailable = true
         tunnel.state = .unknown
         feedback = StatusMessage("无法核实当前隧道状态，请检查可信后端助手。", tone: .warning)
     }

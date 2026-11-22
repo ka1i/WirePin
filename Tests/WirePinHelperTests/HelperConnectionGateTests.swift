@@ -22,6 +22,41 @@ final class HelperConnectionGateTests: XCTestCase {
         barrier.release.signal()
         wait(for: [drained], timeout: 2)
     }
+    func testStatisticsCannotBlockCancellation() throws {
+        let entered = DispatchSemaphore(value: 0)
+        let release = Mutex(false)
+        let cancelled = Mutex(false)
+        let service = TunnelService(environment: .init(load: { .init() }, save: { _ in }, source: { _ in Data() },
+            start: { _, _, cancel in
+                entered.signal()
+                while !release.withLock({ $0 }) && !cancel() { Thread.sleep(forTimeInterval: 0.005) }
+                cancelled.withLock { $0 = cancel() }
+                throw CancellationError()
+            }, stop: { _ in }, running: { _ in false }))
+        let context = try ConnectionGateContext(tunnels: service)
+        let stats = try XCTUnwrap(context.gate.admit(effectiveUID: 501))
+        let cancel = try XCTUnwrap(context.gate.admit(effectiveUID: 501))
+        let id = UUID()
+        _ = try service.submit(.connect(InterfaceName("wg0")), requestID: id)
+        XCTAssertEqual(entered.wait(timeout: .now() + 1), .success)
+        func data(_ operation: TunnelOperation) throws -> Data {
+            try TunnelCodec.encode(TunnelRequest(deadline: RequestDeadline.after(nanoseconds: 30_000_000_000,
+                from: ContinuousInstant(bootSessionID: SystemContinuousClock.bootSessionID(), continuousNanoseconds: SystemContinuousClock.continuousNanoseconds())), operation: operation))
+        }
+        XCTAssertTrue(context.gate.beginRequest(connection: stats))
+        let statsDone = expectation(description: "statistics drained")
+        context.gate.enqueueTunnel(connection: stats, request: try data(.statistics)) { _ in statsDone.fulfill() }
+        Thread.sleep(forTimeInterval: 0.02)
+        XCTAssertTrue(context.gate.beginRequest(connection: cancel))
+        let cancelDone = DispatchSemaphore(value: 0)
+        context.gate.enqueueTunnel(connection: cancel, request: try data(.cancel(id))) { _ in cancelDone.signal() }
+        XCTAssertEqual(cancelDone.wait(timeout: .now() + 1), .success)
+        Thread.sleep(forTimeInterval: 0.02)
+        XCTAssertTrue(cancelled.withLock { $0 })
+        release.withLock { $0 = true }
+        wait(for: [statsDone], timeout: 2)
+    }
+
     func testConfigurationRequestsUseAuthenticatedAdmissionAndBindingRevocation() throws {
         let context = try ConnectionGateContext()
         let connection = try XCTUnwrap(context.gate.admit(effectiveUID: 501))

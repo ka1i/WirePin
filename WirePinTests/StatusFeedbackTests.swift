@@ -45,7 +45,7 @@ struct StatusFeedbackTests {
     @Test func anUnknownSnapshotWithFailureTextStaysUnconfirmed() async {
         let model = ApplicationModel(perform: { _ in
             TunnelSnapshot(state: .unknown, failure: "运行记录未能保存，请重新检测。")
-        })
+        }, sample: { nil })
         await model.refresh()
         #expect(model.feedback?.tone == .warning)
         let menu = MenuBarPresentation(helperStatus: .init(health: .responding, installation: .present),

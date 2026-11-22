@@ -18,6 +18,7 @@ final class ConfigurationWorkspaceModel {
         let file: ConfigurationImportFile
         let displayName: ConfigurationDisplayName
     }
+    private(set) var refreshGeneration: UInt64 = 0
     private(set) var listState: ListState = .idle
     private(set) var configurations: [StoredConfiguration] = []
     private(set) var unavailableCount = 0
@@ -26,6 +27,7 @@ final class ConfigurationWorkspaceModel {
     private(set) var importState: ImportState = .idle
     private(set) var lastImportedName: String?
     var proposedName = ""
+    @ObservationIgnored private let fetchDetails: @Sendable (InterfaceName) async throws -> ConfigurationDetails
     @ObservationIgnored private var pending: PendingImport?
     @ObservationIgnored private var awaitingConfirmation: ImportConfirmation?
     @ObservationIgnored private let readFile: @Sendable (URL) async throws -> ConfigurationImportFile
@@ -34,8 +36,10 @@ final class ConfigurationWorkspaceModel {
 
     init(readFile: @escaping @Sendable (URL) async throws -> ConfigurationImportFile,
          list: @escaping @Sendable () async throws -> ConfigurationList,
-         importConfiguration: @escaping @Sendable (Data, InterfaceName, ConfigurationDisplayName) async throws -> StoredConfiguration) {
+         importConfiguration: @escaping @Sendable (Data, InterfaceName, ConfigurationDisplayName) async throws -> StoredConfiguration,
+         details: @escaping @Sendable (InterfaceName) async throws -> ConfigurationDetails = { _ in throw ConfigurationClientError.rejected(.unsupportedAction) }) {
         self.readFile = readFile; self.list = list; self.importConfiguration = importConfiguration
+        fetchDetails = details
     }
 
     convenience init() {
@@ -46,8 +50,13 @@ final class ConfigurationWorkspaceModel {
         }, importConfiguration: { source, name, displayName in
             guard let client else { throw HelperClientError.peerRejected }
             return try await client.importConfiguration(source, name: name, displayName: displayName)
+        }, details: { name in
+            guard let client else { throw HelperClientError.peerRejected }
+            return try await client.details(name)
         })
     }
+
+    func details(_ name: InterfaceName) async throws -> ConfigurationDetails { try await fetchDetails(name) }
 
     var isImporting: Bool { importState == .reading || importState == .importing || importState == .reconciling }
     var needsName: Bool { if case .needsName = importState { true } else { false } }
@@ -55,12 +64,15 @@ final class ConfigurationWorkspaceModel {
     var nameExplanation: String { if case .needsName(let text) = importState { text } else { "" } }
 
     func refresh() async {
-        guard !isImporting else { return }
+        guard !isImporting, listState != .loading else { return }
         await reload()
+        refreshGeneration &+= 1
     }
 
     private func reload() async {
         guard listState != .loading else { return }
+        let previousState = listState
+        let previousFeedback = listFeedback
         listState = .loading
         listFeedback = nil
         do {
@@ -73,6 +85,9 @@ final class ConfigurationWorkspaceModel {
                 awaitingConfirmation = nil
                 markImported(expected.name)
             }
+        } catch HelperClientError.busy {
+            listState = previousState
+            listFeedback = previousFeedback
         } catch {
             listState = .unavailable
             listFeedback = Self.feedback(for: error)

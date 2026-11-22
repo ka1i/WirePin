@@ -36,6 +36,8 @@ final class ConfigurationService: Sendable {
             do {
                 switch request.operation {
                 case .list: outcome = .listed(try store.list(validateRequest: { try authorize(); try self.validateDeadline(request) }))
+                case .details(let name):
+                    outcome = .details(try store.details(name, validateRequest: { try authorize(); try self.validateDeadline(request) }))
                 case .importConfiguration(let name, let source, let displayName):
                     outcome = .imported(try store.importConfiguration(source, name: name, displayName: displayName, validateRequest: { try authorize(); try self.validateDeadline(request) }))
                 }

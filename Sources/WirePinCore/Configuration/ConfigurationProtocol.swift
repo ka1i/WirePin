@@ -17,6 +17,7 @@ public enum ConfigurationFailureCode: String, Codable, Sendable, Error {
 
 public enum ConfigurationOperation: Equatable, Sendable, Codable {
     case list
+    case details(InterfaceName)
     case importConfiguration(InterfaceName, Data, displayName: ConfigurationDisplayName)
 
     private enum CodingKeys: String, CodingKey { case kind, interfaceName, source, displayName }
@@ -26,6 +27,9 @@ public enum ConfigurationOperation: Equatable, Sendable, Codable {
         case "list":
             guard !fields.contains(.interfaceName), !fields.contains(.source), !fields.contains(.displayName) else { throw HelperProtocolError.invalidRequest }
             self = .list
+        case "details":
+            guard !fields.contains(.source), !fields.contains(.displayName) else { throw HelperProtocolError.invalidRequest }
+            self = .details(try fields.decode(InterfaceName.self, forKey: .interfaceName))
         case "import":
             let name = try fields.decode(InterfaceName.self, forKey: .interfaceName)
             let source = try fields.decode(Data.self, forKey: .source)
@@ -39,6 +43,9 @@ public enum ConfigurationOperation: Equatable, Sendable, Codable {
         var fields = encoder.container(keyedBy: CodingKeys.self)
         switch self {
         case .list: try fields.encode("list", forKey: .kind)
+        case .details(let name):
+            try fields.encode("details", forKey: .kind)
+            try fields.encode(name, forKey: .interfaceName)
         case .importConfiguration(let name, let source, let displayName):
             guard source.count <= ConfigurationParser.maximumBytes else { throw HelperProtocolError.messageTooLarge }
             try fields.encode("import", forKey: .kind)
@@ -62,10 +69,11 @@ public struct ConfigurationRequest: Codable, Equatable, Sendable {
 
 public enum ConfigurationOutcome: Codable, Equatable, Sendable {
     case listed(ConfigurationList)
+    case details(ConfigurationDetails)
     case imported(StoredConfiguration)
     case failure(ConfigurationFailureCode)
 
-    private enum CodingKeys: String, CodingKey, CaseIterable { case kind, list, imported, failure }
+    private enum CodingKeys: String, CodingKey, CaseIterable { case kind, list, imported, details, failure }
     public init(from decoder: any Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         let kind = try fields.decode(String.self, forKey: .kind)
@@ -74,6 +82,7 @@ public enum ConfigurationOutcome: Codable, Equatable, Sendable {
         switch (kind, payload[0]) {
         case ("listed", .list): self = .listed(try fields.decode(ConfigurationList.self, forKey: .list))
         case ("imported", .imported): self = .imported(try fields.decode(StoredConfiguration.self, forKey: .imported))
+        case ("details", .details): self = .details(try fields.decode(ConfigurationDetails.self, forKey: .details))
         case ("failure", .failure): self = .failure(try fields.decode(ConfigurationFailureCode.self, forKey: .failure))
         default: throw HelperProtocolError.invalidRequest
         }
@@ -83,6 +92,7 @@ public enum ConfigurationOutcome: Codable, Equatable, Sendable {
         switch self {
         case .listed(let list): try fields.encode("listed", forKey: .kind); try fields.encode(list, forKey: .list)
         case .imported(let record): try fields.encode("imported", forKey: .kind); try fields.encode(record, forKey: .imported)
+        case .details(let details): try fields.encode("details", forKey: .kind); try fields.encode(details, forKey: .details)
         case .failure(let code): try fields.encode("failure", forKey: .kind); try fields.encode(code, forKey: .failure)
         }
     }

@@ -12,6 +12,7 @@ final class TunnelService: Sendable {
         let stop: @Sendable (ActiveTunnel) throws -> Void
         let running: @Sendable (ActiveTunnel) throws -> Bool
         var discover: (@Sendable () throws -> [ActiveTunnel])?
+        var statistics: @Sendable (ActiveTunnel) throws -> TunnelStatistics? = { _ in nil }
         var executionRevision: @Sendable (Data) throws -> String = { ConfigurationRevision.digest($0) }
         var now: @Sendable () -> Date = { Date() }
     }
@@ -69,9 +70,13 @@ final class TunnelService: Sendable {
         do {
             guard request.version == .current else { throw TunnelFailure.invalidRequest }
             try request.deadline.validate(at: ContinuousInstant(bootSessionID: SystemContinuousClock.bootSessionID(), continuousNanoseconds: SystemContinuousClock.continuousNanoseconds()))
-            outcome = .snapshot(try submit(request.operation, requestID: request.requestID, clientSessionID: request.clientSessionID) {
-                try request.deadline.validate(at: ContinuousInstant(bootSessionID: SystemContinuousClock.bootSessionID(), continuousNanoseconds: SystemContinuousClock.continuousNanoseconds()))
-            })
+            if request.operation == .statistics {
+                outcome = try worker.sync { .statistics(try snapshot().active.flatMap { try environment.statistics($0) }) }
+            } else {
+                outcome = .snapshot(try submit(request.operation, requestID: request.requestID, clientSessionID: request.clientSessionID) {
+                    try request.deadline.validate(at: ContinuousInstant(bootSessionID: SystemContinuousClock.bootSessionID(), continuousNanoseconds: SystemContinuousClock.continuousNanoseconds()))
+                })
+            }
         } catch let failure as TunnelFailure { outcome = .failure(failure) }
         catch { outcome = .failure(.invalidRequest) }
         return try TunnelCodec.encode(TunnelReply(requestID: request.requestID, outcome: outcome))

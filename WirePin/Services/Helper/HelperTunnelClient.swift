@@ -7,6 +7,15 @@ struct HelperTunnelClient: Sendable {
         switch try await request(operation) {
         case .snapshot(let value): return value
         case .failure(let failure): throw failure
+        case .statistics: throw HelperClientError.invalidReply
+        }
+    }
+
+    func statistics() async throws -> TunnelStatistics? {
+        switch try await request(.statistics) {
+        case .statistics(let value): return value
+        case .failure(let failure): throw failure
+        case .snapshot: throw HelperClientError.invalidReply
         }
     }
 

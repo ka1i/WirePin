@@ -118,7 +118,7 @@ struct WorkspaceView: View {
             ConfigurationOverviewView(configurations: configurations, health: helper.health) { selection = .service }
         case .interface(let name):
             if let record = configurations.configurations.first(where: { $0.interfaceName.value == name }) {
-                ConfigurationDetailView(configuration: record, model: model)
+                ConfigurationDetailView(configuration: record, model: model, refreshGeneration: configurations.refreshGeneration)
                     .id(record.id)
             } else {
                 ContentUnavailableView("配置不在当前列表中", systemImage: "network", description: Text("请重新载入接口列表。"))

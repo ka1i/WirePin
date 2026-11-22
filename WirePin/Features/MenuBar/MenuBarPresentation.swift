@@ -18,6 +18,17 @@ struct MenuBarPresentation: Equatable {
 
     let content: Content
 
+    static func allowedAddresses(for snapshot: TunnelSnapshot, statistics: TunnelStatistics?,
+                                 unavailable: Bool, at date: Date) -> String? {
+        guard !unavailable, summary(for: snapshot).state == .active, snapshot.operationID == nil,
+              let active = snapshot.active, let statistics, statistics.name == active.name,
+              statistics.sampledAt >= active.startedAt,
+              (0...10).contains(date.timeIntervalSince(statistics.sampledAt)),
+              statistics.peers.allSatisfy({ $0.allowedIPs != nil }) else { return nil }
+        let addresses = statistics.peers.flatMap { $0.allowedIPs ?? [] }
+        return addresses.isEmpty ? "未设置" : addresses.prefix(2).joined(separator: "、") + (addresses.count > 2 ? "…" : "")
+    }
+
     static func summary(for snapshot: TunnelSnapshot) -> (state: TunnelState, subject: InterfaceName?) {
         let state = snapshot.state == .failed && snapshot.active != nil ? TunnelState.active : snapshot.state
         let subject: InterfaceName?
