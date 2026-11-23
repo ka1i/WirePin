@@ -137,6 +137,17 @@ struct MenuBarPresentationTests {
         #expect(notice.tone == .warning)
     }
 
+    @Test func invalidConfigurationsAreNotAnEmptyDirectory() throws {
+        let invalid = try UnavailableConfiguration(fileName: "office.conf", failure: .invalidConfiguration)
+        let presentation = MenuBarPresentation(helperStatus: .init(health: .responding, installation: .present),
+            listState: .loaded, configurationCount: 0, unavailableConfigurations: [invalid], feedback: nil)
+        guard case .notice(let notice) = presentation.content else {
+            Issue.record("Invalid configurations must be explained, not hidden as an empty directory")
+            return
+        }
+        #expect(notice.detail?.contains("office.conf") == true)
+    }
+
     @Test func summaryNamesTheActiveInterfaceInsteadOfAnOldTarget() throws {
         let active = try InterfaceName("office")
         let snapshot = TunnelSnapshot(active: ActiveTunnel(name: active, device: "utun7", revision: "revision", startedAt: .now),

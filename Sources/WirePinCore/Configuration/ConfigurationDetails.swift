@@ -52,3 +52,28 @@ public struct ConfigurationDetails: Codable, Equatable, Sendable {
         }
     }
 }
+
+/// Bounded UTF-8 source for editing, including malformed configurations.
+/// Syntax validation belongs to saves and executable snapshots, not raw reads.
+public struct ConfigurationSource: Codable, Equatable, Sendable {
+    public let interfaceName: InterfaceName
+    public let source: Data
+    public let revision: String
+
+    public init(interfaceName: InterfaceName, source: Data) throws {
+        guard source.count <= ConfigurationParser.maximumBytes else { throw HelperProtocolError.messageTooLarge }
+        guard String(validating: source, as: UTF8.self) != nil else {
+            throw ConfigurationParseError(.invalidEncoding, at: .document)
+        }
+        self.interfaceName = interfaceName
+        self.source = source
+        revision = ConfigurationRevision.digest(source)
+    }
+
+    private enum CodingKeys: String, CodingKey { case interfaceName, source, revision }
+    public init(from decoder: any Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(interfaceName: fields.decode(InterfaceName.self, forKey: .interfaceName), source: fields.decode(Data.self, forKey: .source))
+        guard revision == (try fields.decode(String.self, forKey: .revision)) else { throw HelperProtocolError.invalidRequest }
+    }
+}

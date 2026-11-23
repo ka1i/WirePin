@@ -61,3 +61,32 @@ struct HelperConfigurationClientTests {
         return HelperConfigurationClient(clock: clock, transportFactory: factory)
     }
 }
+
+extension HelperConfigurationClientTests {
+    @Test func sourceReadAndSaveValidateTheirOperationAndRevision() async throws {
+        let channel = ControlledHelperXPCChannel()
+        let client = try makeClient(channel, ManualHelperClock())
+        let name = try InterfaceName("wg0")
+        let original = Data("[Interface]\nPrivateKey = dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo=\n[Peer]\nPublicKey = AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\n".utf8)
+        let read = Task { try await client.readSource(name) }
+        let readRequest = try ConfigurationCodec.decodeRequest(await channel.requests.next())
+        #expect(readRequest.operation == .readSource(name))
+        channel.deliverReply(try ConfigurationCodec.encodeReply(ConfigurationReply(requestID: readRequest.requestID, serviceInstanceID: UUID(), sequence: 1, outcome: .source(try ConfigurationSource(interfaceName: name, source: original)))))
+        #expect(try await read.value.source == original)
+    }
+
+    @Test func mismatchedSavedRevisionIsRejectedWithoutRetry() async throws {
+        let channel = ControlledHelperXPCChannel()
+        let client = try makeClient(channel, ManualHelperClock())
+        let name = try InterfaceName("wg0")
+        let original = Data("[Interface]\nPrivateKey = dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo=\n[Peer]\nPublicKey = AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\n".utf8)
+        let changed = original + Data("\n# changed\n".utf8)
+        let save = Task { try await client.save(name, source: changed, expectedRevision: ConfigurationRevision.digest(original)) }
+        let request = try ConfigurationCodec.decodeRequest(await channel.requests.next())
+        #expect(request.operation == .save(name, source: changed, expectedRevision: ConfigurationRevision.digest(original)))
+        channel.deliverReply(try ConfigurationCodec.encodeReply(ConfigurationReply(requestID: request.requestID, serviceInstanceID: UUID(), sequence: 1, outcome: .saved(try StoredConfiguration(interfaceName: name, source: original)))))
+        await #expect(throws: HelperClientError.invalidReply) { try await save.value }
+        #expect(channel.snapshot.sent.count == 1)
+        #expect(channel.snapshot.invalidations == 1)
+    }
+}

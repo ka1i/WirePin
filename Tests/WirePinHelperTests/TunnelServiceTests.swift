@@ -60,6 +60,29 @@ struct TunnelServiceTests {
         #expect(startTimes.isEmpty, "Expired requests must not reach the simulated network-start callback")
     }
 
+    @Test func deadlineRejectedDeletionPreservesHistory() throws {
+        let initial: [String: TimeInterval] = ["wg0": 42, "wg1": 9]
+        let saved = Mutex<TunnelSnapshot?>(nil)
+        let callbackReached = Mutex(false)
+        let service = TunnelService(environment: .init(
+            load: { .init(accumulatedSeconds: initial) },
+            save: { value in saved.withLock { $0 = value } },
+            source: { _ in Data() }, start: { _, _, _ in "test-only-device" },
+            stop: { _ in }, running: { _ in false }))
+        #expect(throws: HelperProtocolError.deadlineExpired) {
+            try service.deleteConfiguration(InterfaceName("wg0")) {
+                callbackReached.withLock { $0 = true }
+                // This is the production validator's error type, before any unlink.
+                throw HelperProtocolError.deadlineExpired
+            }
+        }
+        try #require(callbackReached.withLock { $0 })
+        let inMemory = service.snapshot().accumulatedSeconds
+        let persisted = try #require(saved.withLock { $0?.accumulatedSeconds })
+        #expect(inMemory == initial, "A pre-unlink deadline rejection must preserve accumulated time")
+        #expect(persisted == initial, "The persisted history must also survive the rejected deletion")
+    }
+
     @Test func failedOperationRetainsItsInterfaceForStatusPresentation() async throws {
         let name = try InterfaceName("wg0")
         let service = TunnelService(environment: .init(load: { .init() }, save: { _ in },
@@ -87,6 +110,54 @@ struct TunnelServiceTests {
         #expect(service.snapshot().state == .unknown)
         failing.withLock { $0 = false }
         #expect(try service.submit(.status, requestID: UUID()).state == .inactive)
+    }
+
+    @Test func deletingConfigurationClearsOnlyItsAccumulatedTime() throws {
+        let saved = Mutex<TunnelSnapshot?>(nil)
+        let service = TunnelService(environment: .init(load: { .init(accumulatedSeconds: ["wg0": 42, "wg1": 9]) },
+            save: { value in saved.withLock { $0 = value } }, source: { _ in Data() }, start: { _, _, _ in "" }, stop: { _ in }, running: { _ in false }))
+        try service.deleteConfiguration(InterfaceName("wg0")) { }
+        #expect(service.snapshot().accumulatedSeconds["wg0"] == nil)
+        #expect(saved.withLock { $0?.accumulatedSeconds["wg0"] == nil })
+        #expect(service.snapshot().accumulatedSeconds["wg1"] == 9)
+    }
+
+    @Test func durationPersistenceFailureDoesNotDeleteTheConfiguration() throws {
+        let fail = Mutex(false)
+        let deleted = Mutex(false)
+        let service = TunnelService(environment: .init(load: { .init(accumulatedSeconds: ["wg0": 42]) },
+            save: { _ in if fail.withLock({ $0 }) { throw POSIXError(.EIO) } },
+            source: { _ in Data() }, start: { _, _, _ in "" }, stop: { _ in }, running: { _ in false }))
+        fail.withLock { $0 = true }
+        #expect(throws: ConfigurationFailureCode.self) {
+            try service.deleteConfiguration(InterfaceName("wg0")) { deleted.withLock { $0 = true } }
+        }
+        #expect(!deleted.withLock { $0 })
+        #expect(service.snapshot().accumulatedSeconds["wg0"] == 42)
+    }
+
+    @Test func failedConfigurationDeletionRestoresAccumulatedTime() throws {
+        let saved = Mutex<TunnelSnapshot?>(nil)
+        let service = TunnelService(environment: .init(load: { .init(accumulatedSeconds: ["wg0": 42]) },
+            save: { value in saved.withLock { $0 = value } }, source: { _ in Data() },
+            start: { _, _, _ in "" }, stop: { _ in }, running: { _ in false }))
+        #expect(throws: ConfigurationFailureCode.self) {
+            try service.deleteConfiguration(InterfaceName("wg0")) { throw ConfigurationFailureCode.configurationConflict }
+        }
+        #expect(service.snapshot().accumulatedSeconds["wg0"] == 42)
+        #expect(saved.withLock { $0?.accumulatedSeconds["wg0"] } == 42)
+    }
+
+    @Test func uncertainDeletionDoesNotRestoreTimeForAPossiblyRemovedConfiguration() throws {
+        let saved = Mutex<TunnelSnapshot?>(nil)
+        let service = TunnelService(environment: .init(load: { .init(accumulatedSeconds: ["wg0": 42]) },
+            save: { value in saved.withLock { $0 = value } }, source: { _ in Data() },
+            start: { _, _, _ in "" }, stop: { _ in }, running: { _ in false }))
+        #expect(throws: ConfigurationDeletionUnconfirmed.self) {
+            try service.deleteConfiguration(InterfaceName("wg0")) { throw ConfigurationDeletionUnconfirmed() }
+        }
+        #expect(service.snapshot().accumulatedSeconds["wg0"] == nil)
+        #expect(saved.withLock { $0?.accumulatedSeconds["wg0"] } == nil)
     }
 
     @Test func missingActiveRecordRecoversTheOnlyManagedInterface() throws {
@@ -199,7 +270,7 @@ struct TunnelServiceTests {
     @Test func deletionReservationRejectsConcurrentConnect() throws {
         let fixture = TunnelTestFixture()
         let service = fixture.service()
-        try service.withStoppedInterface(InterfaceName("wg0")) {
+        try service.deleteConfiguration(InterfaceName("wg0")) {
             #expect(throws: TunnelFailure.busy) { try service.submit(.connect(InterfaceName("wg0")), requestID: UUID()) }
         }
         #expect(fixture.starts.withLock { $0 } == 0)

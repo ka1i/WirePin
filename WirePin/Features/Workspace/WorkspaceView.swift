@@ -29,12 +29,25 @@ struct WorkspaceView: View {
             minHeight: windowChromeHeight.map { max(0, WorkspaceWindowMetrics.minimumFrameHeight - $0) } ?? 0
         )
         .toolbar {
+            if case .interface(let name) = selection,
+               let configuration = configurations.configurations.first(where: { $0.id == name }) {
+                ToolbarItem(placement: .primaryAction) {
+                    ConfigurationActionsView(configuration: configuration, model: configurations)
+                        .disabled(model.tunnel.operationID != nil || helper.isRunning)
+                }
+            } else if case .interface(let name) = selection,
+                      let reference = configurations.unavailableConfigurations.compactMap(\.repairReference).first(where: { $0.id == name }) {
+                ToolbarItem(placement: .primaryAction) {
+                    ConfigurationActionsView(repairing: reference, model: configurations)
+                        .disabled(model.tunnel.operationID != nil || helper.isRunning)
+                }
+            }
             ToolbarItem(placement: .primaryAction) {
                 Button { Task { await configurations.refresh(); await model.refresh() } } label: {
                     Label("重新载入接口", systemImage: "arrow.clockwise")
                 }
                 .help("重新载入接口列表")
-                .disabled(configurations.listState == .loading || configurations.isImporting || model.submitting)
+                .disabled(configurations.listState == .loading || configurations.isImporting || configurations.isPerformingAction || model.submitting)
                 .accessibilityIdentifier("workspace.configurations.refresh")
             }
         }
@@ -58,6 +71,9 @@ struct WorkspaceView: View {
                 if !helperWasAvailable { Task { await configurations.refresh() } }
                 helperWasAvailable = true
             } else if state != .checking { helperWasAvailable = false }
+        }
+        .onChange(of: configurations.configurations.map(\.id) + configurations.unavailableConfigurations.compactMap { $0.repairReference?.id }) { _, ids in
+            if configurations.listState == .loaded { selection = WorkspaceSelection.reconciled(selection, available: ids) }
         }
         .onChange(of: configurations.lastImportedName) { _, name in
             if let name { selection = .interface(name) }
@@ -83,15 +99,20 @@ struct WorkspaceView: View {
                         .tag(WorkspaceSelection.interface(configuration.interfaceName.value))
                         .accessibilityIdentifier("workspace.interface." + configuration.interfaceName.value)
                 }
-                if configurations.configurations.isEmpty {
+                if configurations.configurations.isEmpty && configurations.unavailableConfigurations.isEmpty {
                     Text(configurations.listState == .loaded ? "尚未导入配置" : "接口列表尚未就绪")
                         .font(.caption).foregroundStyle(.secondary).selectionDisabled()
                 }
-                if configurations.unavailableCount > 0 {
-                    Text("\(configurations.unavailableCount) 个配置无法读取")
-                        .font(.caption).foregroundStyle(.secondary).selectionDisabled()
+                ForEach(configurations.unavailableConfigurations, id: \.fileName) { configuration in
+                    if let reference = configuration.repairReference {
+                        UnavailableConfigurationRow(configuration: configuration)
+                            .tag(WorkspaceSelection.interface(reference.id))
+                            .accessibilityIdentifier("workspace.interface." + reference.id)
+                    } else {
+                        UnavailableConfigurationRow(configuration: configuration).selectionDisabled()
+                    }
                 }
-                if configurations.listState == .unavailable && !configurations.configurations.isEmpty {
+                if configurations.listState == .unavailable && (!configurations.configurations.isEmpty || !configurations.unavailableConfigurations.isEmpty) {
                     Text("列表未更新").font(.caption).foregroundStyle(StatusTone.warning.color).selectionDisabled()
                 }
             }
@@ -120,6 +141,14 @@ struct WorkspaceView: View {
             if let record = configurations.configurations.first(where: { $0.interfaceName.value == name }) {
                 ConfigurationDetailView(configuration: record, model: model, refreshGeneration: configurations.refreshGeneration)
                     .id(record.id)
+            } else if let reference = configurations.unavailableConfigurations.compactMap(\.repairReference).first(where: { $0.id == name }) {
+                PageScrollView {
+                    ConfigurationHeader(name: reference.displayName.value, status: "配置无效",
+                        symbol: "exclamationmark.circle", tone: .error, actionTitle: "连接", canOperate: false) { }
+                    ContentUnavailableView("配置无法解析", systemImage: "exclamationmark.triangle",
+                        description: Text("请在右上角的配置操作中编辑原文修复，或删除此配置。"))
+                }
+                    .accessibilityIdentifier("workspace.configuration.invalid")
             } else {
                 ContentUnavailableView("配置不在当前列表中", systemImage: "network", description: Text("请重新载入接口列表。"))
             }

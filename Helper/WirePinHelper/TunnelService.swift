@@ -155,16 +155,35 @@ final class TunnelService: Sendable {
         }
     }
 
-    func withStoppedInterface(_ name: InterfaceName, body: @Sendable () throws -> Void) throws {
+    func deleteConfiguration(_ name: InterfaceName, body: @Sendable () throws -> Void) throws {
         try state.withLock { value in
             guard !value.maintenance, value.snapshot.operationID == nil else { throw TunnelFailure.busy }
             value.maintenance = true
         }
         defer { state.withLock { $0.maintenance = false } }
         try worker.sync {
+            let discovered = try environment.discover?() ?? []
             if let active = snapshot().active, active.name == name { try stop(active) }
+            else if let active = discovered.first(where: { $0.name == name }) { try stop(active) }
             guard snapshot().state != .unknown else { throw TunnelFailure.unconfirmed }
-            try body()
+            let previous = snapshot()
+            _ = state.withLock { $0.snapshot.accumulatedSeconds.removeValue(forKey: name.value) }
+            do { try environment.save(snapshot()) }
+            catch {
+                state.withLock { $0.snapshot = previous }
+                throw ConfigurationFailureCode.unconfirmed
+            }
+            // Persist the reset first so a removed configuration cannot leave time for a later import.
+            do { try body() }
+            catch {
+                // Only the store's explicit post-unlink failure can mean the file was removed.
+                if !(error is ConfigurationDeletionUnconfirmed) {
+                    state.withLock { $0.snapshot = previous }
+                    do { try environment.save(previous) }
+                    catch { throw ConfigurationFailureCode.unconfirmed }
+                }
+                throw error
+            }
         }
     }
 

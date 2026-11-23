@@ -35,6 +35,21 @@ struct ConfigurationWorkspaceModelTests {
         guard case .failed = model.importState else { Issue.record("Dismissing the old name sheet erased the failure"); return }
     }
 
+    @Test func duplicateDisplayNameOnRenameKeepsTheExistingNameAndExplainsTheConflict() async throws {
+        let failure = ConfigurationFailureCode.displayNameConflict
+        let record = try StoredConfiguration(interfaceName: InterfaceName("wg0"), displayName: ConfigurationDisplayName("Home"), source: source)
+        let model = ConfigurationWorkspaceModel(readFile: { _ in throw CocoaError(.fileReadUnknown) }, list: {
+            ConfigurationList(configurations: [record])
+        }, importConfiguration: { _, _, _ in throw CocoaError(.fileWriteUnknown) }, rename: { _, _, _ in
+            throw ConfigurationClientError.rejected(failure)
+        })
+        await model.refresh()
+        #expect(await model.rename(record, to: "Office") == false)
+        #expect(model.configurations == [record])
+        #expect(model.actionErrors[record.id]?.contains("显示名称") == true)
+        #expect(model.canPerformActions)
+    }
+
     @Test func reconciliationDoesNotConfirmALostDisplayName() async throws {
         let source = source
         let record = try StoredConfiguration(interfaceName: InterfaceName("wg0"), source: source)
@@ -237,4 +252,161 @@ struct ConfigurationWorkspaceModelTests {
         guard case .failed = model.importState else { Issue.record("A previous import replaced the latest result"); return }
         #expect(model.lastImportedName == nil)
     }
+}
+
+extension ConfigurationWorkspaceModelTests {
+    @Test func repairedEditorMovesInvalidRowIntoTheValidList() async throws {
+        let name = try InterfaceName("wg0"), malformed = Data("broken".utf8), repaired = source
+        let reference = try ConfigurationReference(interfaceName: name, displayName: ConfigurationDisplayName("Office"), revision: ConfigurationRevision.digest(malformed))
+        let unavailable = try UnavailableConfiguration(fileName: "wg0.conf", failure: .invalidConfiguration, repairReference: reference)
+        let model = ConfigurationWorkspaceModel(readFile: { _ in throw CocoaError(.fileReadUnknown) }, list: {
+            ConfigurationList(configurations: [], unavailableConfigurations: [unavailable])
+        }, importConfiguration: { _, _, _ in throw CocoaError(.fileWriteUnknown) }, readSource: { requested in
+            #expect(requested == name)
+            return try ConfigurationSource(interfaceName: name, source: malformed)
+        }, save: { requested, data, revision in
+            #expect(requested == name)
+            #expect(revision == reference.revision)
+            #expect(data == repaired)
+            return try StoredConfiguration(interfaceName: name, displayName: reference.displayName, source: data)
+        })
+        await model.refresh()
+        let editor = model.makeEditor(for: reference)
+        await editor.loadIfNeeded()
+        #expect(editor.draft == "broken")
+        editor.draft = String(decoding: repaired, as: UTF8.self)
+        await editor.save()
+        #expect(!editor.isDirty)
+        #expect(model.unavailableConfigurations.isEmpty)
+        #expect(model.configurations.first?.displayName.value == "Office")
+        #expect(model.configurations.first?.revision == ConfigurationRevision.digest(repaired))
+    }
+
+    @Test(arguments: [false, true])
+    func invalidRowDeletionRequiresAConfirmedReply(fails: Bool) async throws {
+        let reference = try ConfigurationReference(interfaceName: InterfaceName("wg0"), revision: ConfigurationRevision.digest(Data("broken".utf8)))
+        let row = try UnavailableConfiguration(fileName: "wg0.conf", failure: .invalidConfiguration, repairReference: reference)
+        let model = ConfigurationWorkspaceModel(readFile: { _ in throw CocoaError(.fileReadUnknown) }, list: {
+            ConfigurationList(configurations: [], unavailableConfigurations: [row])
+        }, importConfiguration: { _, _, _ in throw CocoaError(.fileWriteUnknown) }, delete: { name, revision in
+            #expect(name == reference.interfaceName)
+            #expect(revision == reference.revision)
+            if fails { throw ConfigurationClientError.rejected(.configurationConflict) }
+        })
+        await model.refresh()
+        #expect(await model.delete(reference) == !fails)
+        #expect(model.unavailableConfigurations == (fails ? [row] : []))
+        #expect((model.actionErrors[reference.id] != nil) == fails)
+    }
+
+    @Test func busyListResponsePreservesPreviousSnapshotAndAvailability() async throws {
+        let record = try StoredConfiguration(interfaceName: InterfaceName("wg0"), source: source)
+        let queries = Mutex(0)
+        let model = ConfigurationWorkspaceModel(readFile: { _ in throw CocoaError(.fileReadUnknown) }, list: {
+            if queries.withLock({ $0 += 1; return $0 }) == 2 { throw HelperClientError.busy }
+            return ConfigurationList(configurations: [record])
+        }, importConfiguration: { _, _, _ in throw CocoaError(.fileWriteUnknown) })
+        await model.refresh()
+        await model.refresh()
+        #expect(model.listState == .loaded)
+        #expect(model.listError == nil)
+        #expect(model.configurations == [record])
+    }
+
+    @Test func refreshDuringEditorSaveKeepsTheLoadedListAvailable() async throws {
+        let record = try StoredConfiguration(interfaceName: InterfaceName("wg0"), source: source)
+        let source = source, gate = ConfigurationMutationGate()
+        let model = ConfigurationWorkspaceModel(readFile: { _ in throw CocoaError(.fileReadUnknown) }, list: {
+            if await gate.isWaiting { throw HelperClientError.busy }
+            return ConfigurationList(configurations: [record])
+        }, importConfiguration: { _, _, _ in throw CocoaError(.fileWriteUnknown) }, readSource: { name in
+            try ConfigurationSource(interfaceName: name, source: source)
+        }, save: { name, data, _ in
+            await gate.suspend()
+            return try StoredConfiguration(interfaceName: name, source: data)
+        })
+        await model.refresh()
+        let editor = model.makeEditor(for: record)
+        await editor.loadIfNeeded()
+        editor.draft += "\n# edit\n"
+        let save = Task { await editor.save() }
+        await gate.waitUntilSuspended()
+        await model.refresh()
+        #expect(model.listState == .loaded)
+        #expect(model.listError == nil)
+        await gate.resume()
+        await save.value
+        #expect(model.configurations.first?.revision == ConfigurationRevision.digest(Data(editor.draft.utf8)))
+    }
+
+    @Test func refreshDuringDeleteKeepsTheLoadedListAvailable() async throws {
+        let record = try StoredConfiguration(interfaceName: InterfaceName("wg0"), source: source)
+        let gate = ConfigurationMutationGate()
+        let model = ConfigurationWorkspaceModel(readFile: { _ in throw CocoaError(.fileReadUnknown) }, list: {
+            if await gate.isWaiting { throw HelperClientError.busy }
+            return ConfigurationList(configurations: [record])
+        }, importConfiguration: { _, _, _ in throw CocoaError(.fileWriteUnknown) }, delete: { _, _ in await gate.suspend() })
+        await model.refresh()
+        let deletion = Task { await model.delete(record) }
+        await gate.waitUntilSuspended()
+        await model.refresh()
+        #expect(model.listState == .loaded)
+        #expect(model.listError == nil)
+        #expect(model.configurations == [record])
+        await gate.resume()
+        #expect(await deletion.value)
+        #expect(model.configurations.isEmpty)
+    }
+
+    @Test func renameUpdatesOnlyTheDisplayNameAndFailedDeleteRetainsTheRow() async throws {
+        let name = try InterfaceName("wg0"), source = source
+        let record = try StoredConfiguration(interfaceName: name, source: source)
+        let renamed = try StoredConfiguration(interfaceName: name, displayName: ConfigurationDisplayName("Office"), source: source)
+        let model = ConfigurationWorkspaceModel(readFile: { _ in throw CocoaError(.fileReadUnknown) }, list: {
+            ConfigurationList(configurations: [record])
+        }, importConfiguration: { _, _, _ in throw CocoaError(.fileWriteUnknown) }, rename: { requested, displayName, expected in
+            #expect(requested == name)
+            #expect(displayName.value == "Office")
+            #expect(expected == record.revision)
+            return renamed
+        }, delete: { requested, expected in
+            #expect(requested == name)
+            #expect(expected == record.revision)
+            throw HelperClientError.connectionInterrupted
+        })
+        await model.refresh()
+        #expect(await model.rename(record, to: "Office"))
+        #expect(model.configurations == [renamed])
+        #expect(!(await model.delete(renamed)))
+        #expect(model.configurations == [renamed])
+        #expect(model.actionErrors[record.id] != nil)
+        #expect(!model.isPerformingAction)
+    }
+
+    @Test func confirmedDeleteRemovesTheRow() async throws {
+        let record = try StoredConfiguration(interfaceName: InterfaceName("wg0"), source: source)
+        let model = ConfigurationWorkspaceModel(readFile: { _ in throw CocoaError(.fileReadUnknown) }, list: {
+            ConfigurationList(configurations: [record])
+        }, importConfiguration: { _, _, _ in throw CocoaError(.fileWriteUnknown) }, delete: { _, _ in })
+        await model.refresh()
+        #expect(await model.delete(record))
+        #expect(model.configurations.isEmpty)
+    }
+}
+
+private actor ConfigurationMutationGate {
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var observers: [CheckedContinuation<Void, Never>] = []
+    var isWaiting: Bool { continuation != nil }
+    func suspend() async {
+        await withCheckedContinuation { continuation in
+            self.continuation = continuation
+            observers.forEach { $0.resume() }; observers.removeAll()
+        }
+    }
+    func waitUntilSuspended() async {
+        if continuation != nil { return }
+        await withCheckedContinuation { observers.append($0) }
+    }
+    func resume() { continuation?.resume(); continuation = nil }
 }

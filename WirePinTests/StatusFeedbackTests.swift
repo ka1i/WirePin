@@ -57,6 +57,16 @@ struct StatusFeedbackTests {
         #expect(notice.tone == .warning)
     }
 
+    @Test func invalidRenameReplyDoesNotClaimThatTheWriteFailed() async throws {
+        let source = Data("[Interface]\nPrivateKey = dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo=\n[Peer]\nPublicKey = AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\n".utf8)
+        let record = try StoredConfiguration(interfaceName: InterfaceName("wg0"), source: source)
+        let model = ConfigurationWorkspaceModel(readFile: { _ in throw CocoaError(.fileReadUnknown) },
+            list: { ConfigurationList(configurations: [record]) },
+            importConfiguration: { _, _, _ in record }, rename: { _, _, _ in throw HelperClientError.invalidReply })
+        #expect(await model.rename(record, to: "Office") == false)
+        #expect(model.actionFeedback[record.id]?.tone == .warning)
+    }
+
     @Test func savedImportStaysAWarningUntilItAppearsInTheList() async throws {
         let source = Data("[Interface]\nPrivateKey = dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo=\n[Peer]\nPublicKey = AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\n".utf8)
         let record = try StoredConfiguration(interfaceName: InterfaceName("wg0"), source: source)
@@ -72,5 +82,38 @@ struct StatusFeedbackTests {
         readable.withLock { $0 = true }
         await model.refresh()
         #expect(model.importFeedback?.tone == .success)
+    }
+
+    @Test func lostSaveReplyChangesToSuccessOnlyAfterReadingTheSavedBytes() async throws {
+        let source = Data("[Interface]\nPrivateKey = dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo=\n[Peer]\nPublicKey = AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\n".utf8)
+        let disk = Mutex(source)
+        let record = try StoredConfiguration(interfaceName: InterfaceName("wg0"), source: source)
+        let editor = ConfigurationEditorModel(configuration: record, readSource: { name in
+            try ConfigurationSource(interfaceName: name, source: disk.withLock { $0 })
+        }, save: { _, bytes, _ in
+            disk.withLock { $0 = bytes }
+            throw HelperClientError.timedOut
+        })
+        await editor.loadIfNeeded()
+        editor.draft += "\n# saved\n"
+        #expect(await editor.save() == false)
+        #expect(editor.feedback?.tone == .warning)
+        await editor.verifySave()
+        #expect(editor.feedback?.tone == .success)
+    }
+
+    @Test func invalidDraftIsAnErrorWithoutSubmittingIt() async throws {
+        let source = Data("[Interface]\nPrivateKey = dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo=\n[Peer]\nPublicKey = AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\n".utf8)
+        let record = try StoredConfiguration(interfaceName: InterfaceName("wg0"), source: source)
+        let editor = ConfigurationEditorModel(configuration: record, readSource: { name in
+            try ConfigurationSource(interfaceName: name, source: source)
+        }, save: { _, _, _ in
+            Issue.record("Invalid draft must not be submitted")
+            throw HelperClientError.transportFailure
+        })
+        await editor.loadIfNeeded()
+        editor.draft = "invalid configuration"
+        #expect(await editor.save() == false)
+        #expect(editor.feedback?.tone == .error)
     }
 }

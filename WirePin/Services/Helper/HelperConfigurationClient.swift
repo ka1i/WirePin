@@ -4,7 +4,7 @@ import WirePinCore
 enum ConfigurationClientError: Error, Equatable, Sendable { case rejected(ConfigurationFailureCode) }
 
 /// Configuration operations use one authenticated connection each and are never replayed.
-/// A lost mutation reply remains uncertain until a separate list query confirms its revision.
+/// A lost mutation reply remains uncertain until an explicit fresh read verifies the result.
 actor HelperConfigurationClient {
     private struct Pending {
         let token: UUID
@@ -49,6 +49,30 @@ actor HelperConfigurationClient {
         guard case .details(let details) = try await perform(.details(name)),
               details.configuration.interfaceName == name else { throw HelperClientError.invalidReply }
         return details
+    }
+
+    func readSource(_ name: InterfaceName) async throws -> ConfigurationSource {
+        guard case .source(let source) = try await perform(.readSource(name)),
+              source.interfaceName == name else { throw HelperClientError.invalidReply }
+        return source
+    }
+
+    func rename(_ name: InterfaceName, displayName: ConfigurationDisplayName, expectedRevision: String) async throws -> StoredConfiguration {
+        guard case .renamed(let record) = try await perform(.rename(name, displayName: displayName, expectedRevision: expectedRevision)),
+              record.interfaceName == name, record.displayName == displayName,
+              record.revision == expectedRevision else { throw HelperClientError.invalidReply }
+        return record
+    }
+
+    func save(_ name: InterfaceName, source: Data, expectedRevision: String) async throws -> StoredConfiguration {
+        guard case .saved(let record) = try await perform(.save(name, source: source, expectedRevision: expectedRevision)),
+              record.interfaceName == name, record.revision == ConfigurationRevision.digest(source) else { throw HelperClientError.invalidReply }
+        return record
+    }
+
+    func delete(_ name: InterfaceName, expectedRevision: String) async throws {
+        guard case .deleted(let deleted) = try await perform(.delete(name, expectedRevision: expectedRevision)),
+              deleted == name else { throw HelperClientError.invalidReply }
     }
 
     private func perform(_ operation: ConfigurationOperation) async throws -> ConfigurationOutcome {

@@ -2,7 +2,11 @@ import Darwin
 import Foundation
 import WirePinCore
 
-/// Owns configuration files, not tunnel processes. Imports never replace an existing entry.
+/// The configuration was unlinked but metadata cleanup or durability could not be confirmed.
+/// All other errors from delete guarantee that the configuration was not removed.
+struct ConfigurationDeletionUnconfirmed: Error {}
+
+/// Owns configuration files and revision-checked mutations, never tunnel processes.
 final class ConfigurationStore: Sendable {
     private struct Metadata: Codable {
         let name: ConfigurationDisplayName
@@ -14,27 +18,20 @@ final class ConfigurationStore: Sendable {
     private let lockOperations: Bool
     private let installation: HelperInstallation
     private let synchronizeDirectory: @Sendable (Int32) -> Bool
+    private let replaceFile: @Sendable (Int32, String, String) throws -> Void
 
     init(installation: HelperInstallation = try! HelperInstallation(appIdentifier: HelperServiceIdentity.appIdentifier),
          rootDirectoryFD: Int32? = nil, expectedOwner: uid_t = 0, lockOperations: Bool = true,
-         synchronizeDirectory: @escaping @Sendable (Int32) -> Bool = { fsync($0) == 0 }) {
+         synchronizeDirectory: @escaping @Sendable (Int32) -> Bool = { fsync($0) == 0 },
+         replaceFile: @escaping @Sendable (Int32, String, String) throws -> Void = { fd, source, target in
+             guard renameat(fd, source, fd, target) == 0 else { throw FileSystemError.failed }
+         }) {
         self.installation = installation
         self.rootDirectoryFD = rootDirectoryFD
         self.expectedOwner = expectedOwner
         self.lockOperations = lockOperations
         self.synchronizeDirectory = synchronizeDirectory
-    }
-
-    /// Runtime discovery needs names even when a saved file cannot currently be parsed.
-    func interfaceNames() throws -> [InterfaceName] {
-        try lock.withLock {
-            let operation = try acquireOperationLock()
-            defer { withExtendedLifetime(operation) {} }
-            guard let (directory, _) = try directory(create: false) else { return [] }
-            guard flock(directory.fd, LOCK_EX) == 0 else { throw ConfigurationFailureCode.storageUnavailable }
-            defer { _ = flock(directory.fd, LOCK_UN) }
-            return try configurationFiles(directory).compactMap { try? InterfaceName(String($0.dropLast(5))) }
-        }
+        self.replaceFile = replaceFile
     }
 
     func list(validateRequest: () throws -> Void = {}) throws -> ConfigurationList {
@@ -43,14 +40,17 @@ final class ConfigurationStore: Sendable {
             defer { withExtendedLifetime(operation) {} }
             try validateRequest()
             guard let (directory, _) = try directory(create: false) else { return ConfigurationList(configurations: []) }
+            guard flock(directory.fd, LOCK_EX) == 0 else { throw ConfigurationFailureCode.storageUnavailable }
+            defer { _ = flock(directory.fd, LOCK_UN) }
             let metadataDirectory = try recordsDirectory(create: false)?.0
             let names = try configurationFiles(directory)
             var records: [StoredConfiguration] = []
-            var unavailable = 0
+            var unavailable: [UnavailableConfiguration] = []
             for file in names.sorted() {
                 try validateRequest()
                 do {
                     let name = try InterfaceName(String(file.dropLast(5)))
+                    guard file == name.value + ".conf" else { throw ConfigurationFailureCode.storageUnavailable }
                     let displayName = try metadataDirectory.flatMap { metadataDirectory in
                         let file = name.value + ".json"
                         guard try metadataDirectory.exists(file) else { return nil as ConfigurationDisplayName? }
@@ -58,11 +58,20 @@ final class ConfigurationStore: Sendable {
                         guard metadata.configurationFile == name.value + ".conf" else { throw ConfigurationFailureCode.storageUnavailable }
                         return metadata.name
                     }
-                    records.append(try StoredConfiguration(interfaceName: name, displayName: displayName, source: read(file, in: directory)))
-                } catch { unavailable += 1 }
+                    let source = try ConfigurationSource(interfaceName: name, source: read(file, in: directory))
+                    do {
+                        records.append(try StoredConfiguration(interfaceName: name, displayName: displayName, source: source.source))
+                    } catch is ConfigurationParseError {
+                        let reference = try ConfigurationReference(interfaceName: name, displayName: displayName, revision: source.revision)
+                        unavailable.append(try UnavailableConfiguration(fileName: file, failure: .invalidConfiguration, repairReference: reference))
+                    }
+                } catch {
+                    let code: ConfigurationFailureCode = error is ConfigurationParseError || error is InterfaceNameError ? .invalidConfiguration : .storageUnavailable
+                    unavailable.append(try UnavailableConfiguration(fileName: file, failure: code))
+                }
             }
             try validateRequest()
-            return ConfigurationList(configurations: records, unavailableCount: unavailable)
+            return ConfigurationList(configurations: records, unavailableConfigurations: unavailable)
         }
     }
 
@@ -76,6 +85,8 @@ final class ConfigurationStore: Sendable {
             catch { throw ConfigurationFailureCode.invalidConfiguration }
             try validateRequest()
             guard let (directory, createdDirectory) = try directory(create: true) else { throw ConfigurationFailureCode.storageUnavailable }
+            guard flock(directory.fd, LOCK_EX) == 0 else { throw ConfigurationFailureCode.storageUnavailable }
+            defer { _ = flock(directory.fd, LOCK_UN) }
             var published = false
             defer { if !published { _ = createdDirectory?.remove() } }
             let names = try configurationFiles(directory)
@@ -125,9 +136,112 @@ final class ConfigurationStore: Sendable {
         }
     }
 
-    /// Reads the current source for a validated execution snapshot.
+    /// Bounded UTF-8 original bytes, including malformed syntax. Reading never rewrites them.
+    /// Execution callers must validate before changing the current tunnel.
     func readSource(_ name: InterfaceName) throws -> Data {
-        try withConfigurationDirectory(name) { try readExisting(name, in: $0) }
+        try source(name).source
+    }
+
+    /// A safely opened file in this installation's namespace, suitable for an immediate snapshot read.
+    /// Callers must copy it before launching a tunnel; the live file may subsequently be edited.
+    func configurationURL(_ name: InterfaceName) throws -> URL {
+        try withConfigurationDirectory(name) { directory in
+            _ = try readExisting(name, in: directory)
+            return URL(fileURLWithPath: try OwnedDirectory.path(directory.fd), isDirectory: true)
+                .appendingPathComponent(name.value + ".conf")
+        }
+    }
+
+    func details(_ name: InterfaceName, validateRequest: () throws -> Void = {}) throws -> ConfigurationDetails {
+        try withConfigurationDirectory(name) { directory in
+            try validateRequest()
+            let source = try readExisting(name, in: directory)
+            let displayName = try displayName(name)
+            let details: ConfigurationDetails
+            do { details = try ConfigurationDetails(interfaceName: name, displayName: displayName, source: source) }
+            catch { throw ConfigurationFailureCode.invalidConfiguration }
+            try validateRequest()
+            return details
+        }
+    }
+
+    func source(_ name: InterfaceName, validateRequest: () throws -> Void = {}) throws -> ConfigurationSource {
+        try withConfigurationDirectory(name) { directory in
+            try validateRequest()
+            let result = try ConfigurationSource(interfaceName: name, source: readExisting(name, in: directory))
+            try validateRequest()
+            return result
+        }
+    }
+
+    func checkRevision(_ name: InterfaceName, expectedRevision: String) throws {
+        try withConfigurationDirectory(name) { directory in
+            _ = try checkedSource(name, expectedRevision: expectedRevision, in: directory)
+        }
+    }
+
+    func rename(_ name: InterfaceName, displayName: ConfigurationDisplayName, expectedRevision: String,
+                validateRequest: () throws -> Void = {}) throws -> StoredConfiguration {
+        try withConfigurationDirectory(name) { directory in
+            try validateRequest()
+            let source = try checkedSource(name, expectedRevision: expectedRevision, in: directory)
+            let record: StoredConfiguration
+            do { record = try StoredConfiguration(interfaceName: name, displayName: displayName, source: source) }
+            catch { throw ConfigurationFailureCode.invalidConfiguration }
+            try requireUniqueDisplayName(displayName, excluding: name, files: configurationFiles(directory))
+            guard let (records, _) = try recordsDirectory(create: true) else { throw ConfigurationFailureCode.storageUnavailable }
+            let target = name.value + ".json"
+            // Existing records must be safe regular files before replacement, even if JSON is damaged.
+            if try records.exists(target) { _ = try read(target, in: records) }
+            let metadata = try JSONEncoder().encode(Metadata(name: displayName, configurationFile: name.value + ".conf"))
+            try replace(target, data: metadata, in: records) {
+                try validateRequest()
+                _ = try self.checkedSource(name, expectedRevision: expectedRevision, in: directory)
+            }
+            return record
+        }
+    }
+
+    func save(_ name: InterfaceName, source: Data, expectedRevision: String,
+              validateRequest: () throws -> Void = {}) throws -> StoredConfiguration {
+        try withConfigurationDirectory(name) { directory in
+            try validateRequest()
+            _ = try checkedSource(name, expectedRevision: expectedRevision, in: directory)
+            let record: StoredConfiguration
+            do { record = try StoredConfiguration(interfaceName: name, displayName: displayName(name), source: source) }
+            catch let code as ConfigurationFailureCode { throw code }
+            catch { throw ConfigurationFailureCode.invalidConfiguration }
+            try replace(name.value + ".conf", data: source, in: directory) {
+                try validateRequest()
+                _ = try self.checkedSource(name, expectedRevision: expectedRevision, in: directory)
+            }
+            return record
+        }
+    }
+
+    /// The service must stop the interface first. Revision is rechecked after that boundary.
+    func delete(_ name: InterfaceName, expectedRevision: String,
+                validateRequest: () throws -> Void = {}) throws {
+        try withConfigurationDirectory(name) { directory in
+            try validateRequest()
+            _ = try checkedSource(name, expectedRevision: expectedRevision, in: directory)
+            let records = try recordsDirectory(create: false)?.0
+            let metadataName = name.value + ".json"
+            var metadata: OwnedFileSystemEntry?
+            if let records, try records.exists(metadataName) {
+                _ = try read(metadataName, in: records)
+                metadata = try OwnedFileSystemEntry(parent: records, name: metadataName, directory: false)
+            }
+            let file = try OwnedFileSystemEntry(parent: directory, name: name.value + ".conf", directory: false)
+            try validateRequest()
+            _ = try checkedSource(name, expectedRevision: expectedRevision, in: directory)
+            guard file.remove() else { throw ConfigurationFailureCode.storageUnavailable }
+            // Once the configuration is unlinked, failures are uncertain rather than claiming no deletion.
+            if let metadata, !metadata.remove() { throw ConfigurationDeletionUnconfirmed() }
+            let sourceSynced = synchronizeDirectory(directory.fd)
+            let metadataSynced = records.map { synchronizeDirectory($0.fd) } ?? true
+            guard sourceSynced && metadataSynced else { throw ConfigurationDeletionUnconfirmed() }
+        }
     }
 
     private func withConfigurationDirectory<T>(_ name: InterfaceName, _ body: (OwnedDirectory) throws -> T) throws -> T {
@@ -147,17 +261,11 @@ final class ConfigurationStore: Sendable {
         return try read(name.value + ".conf", in: directory)
     }
 
-    func details(_ name: InterfaceName, validateRequest: () throws -> Void = {}) throws -> ConfigurationDetails {
-        try withConfigurationDirectory(name) { directory in
-            try validateRequest()
-            let source = try readExisting(name, in: directory)
-            let displayName = try displayName(name)
-            let details: ConfigurationDetails
-            do { details = try ConfigurationDetails(interfaceName: name, displayName: displayName, source: source) }
-            catch { throw ConfigurationFailureCode.invalidConfiguration }
-            try validateRequest()
-            return details
-        }
+    private func checkedSource(_ name: InterfaceName, expectedRevision: String, in directory: OwnedDirectory) throws -> Data {
+        guard ConfigurationRevision.isValid(expectedRevision) else { throw ConfigurationFailureCode.invalidRequest }
+        let source = try readExisting(name, in: directory)
+        guard ConfigurationRevision.digest(source) == expectedRevision else { throw ConfigurationFailureCode.configurationConflict }
+        return source
     }
 
     private func requireUniqueDisplayName(_ candidate: ConfigurationDisplayName, excluding excluded: InterfaceName?, files: [String]) throws {
@@ -175,6 +283,21 @@ final class ConfigurationStore: Sendable {
             guard metadata.configurationFile == name.value + ".conf" else { throw ConfigurationFailureCode.storageUnavailable }
             return metadata.name
         } catch { throw ConfigurationFailureCode.storageUnavailable }
+    }
+
+    private func replace(_ target: String, data: Data, in directory: OwnedDirectory,
+                         beforeCommit: () throws -> Void) throws {
+        let temporary: OwnedFileSystemEntry
+        do { temporary = try directory.write(".WirePin-" + UUID().uuidString + ".tmp", data: data, mode: 0o600) }
+        catch let error as FileWriteFailure { _ = error.object.remove(); throw ConfigurationFailureCode.storageUnavailable }
+        catch { throw ConfigurationFailureCode.storageUnavailable }
+        defer { _ = temporary.remove() }
+        try beforeCommit()
+        do {
+            try directory.verify()
+            try replaceFile(directory.fd, temporary.name, target)
+        } catch { throw ConfigurationFailureCode.storageUnavailable }
+        guard synchronizeDirectory(directory.fd) else { throw ConfigurationFailureCode.unconfirmed }
     }
 
     private func acquireOperationLock() throws -> HelperOperationLock? {

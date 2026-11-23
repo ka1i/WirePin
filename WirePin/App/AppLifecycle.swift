@@ -20,6 +20,7 @@ final class AppLifecycle: NSObject, NSApplicationDelegate {
             alert.runModal()
             return .terminateCancel
         }
+        guard ConfigurationDraftGuard.shared.canExit() else { return .terminateCancel }
         let identifier: UUID
         do { identifier = try exitRecovery.begin() }
         catch {

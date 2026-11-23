@@ -41,7 +41,7 @@ final class ApplicationModel {
     }
 
     var hasBlockingOperation: Bool {
-        helper.isRunning || configurations.isImporting
+        helper.isRunning || configurations.isImporting || configurations.isPerformingAction
     }
 
     func start() {
@@ -152,7 +152,7 @@ final class ApplicationModel {
     func canOperate(_ name: InterfaceName) -> Bool {
         guard !submitting && !quitting else { return false }
         if tunnel.target == name, tunnel.operationID != nil { return true }
-        return !helper.isRunning &&
+        return !helper.isRunning && !configurations.isPerformingAction &&
             helper.health.displayState == .responding && helper.health.runtimeVersions != nil &&
             (tunnel.state != .unknown || tunnel.active?.name == name) &&
             (tunnel.operationID == nil || tunnel.target == name)

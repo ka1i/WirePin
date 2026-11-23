@@ -53,7 +53,8 @@ enum HelperRuntime {
                 })
                 let transport = try HelperListener(listener: NSXPCListener(machServiceName: installation.serviceLabel),
                                                    binding: binding, loadBinding: { try store.load() }, service: service,
-                                                   configurationService: ConfigurationService(store: configurations, bootSessionID: boot, now: now),
+                                                   configurationService: ConfigurationService(store: configurations, bootSessionID: boot, now: now,
+                                                       deleteConfiguration: { name, body in try tunnels.deleteConfiguration(name, body: body) }),
                                                    tunnelService: tunnels,
                                                    onStop: { stopped.signal() })
                 HelperDiagnosticJournal.record(.started, installation: installation)

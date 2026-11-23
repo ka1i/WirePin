@@ -18,16 +18,23 @@ final class ConfigurationWorkspaceModel {
         let file: ConfigurationImportFile
         let displayName: ConfigurationDisplayName
     }
-    private(set) var refreshGeneration: UInt64 = 0
     private(set) var listState: ListState = .idle
     private(set) var configurations: [StoredConfiguration] = []
-    private(set) var unavailableCount = 0
+    private(set) var unavailableConfigurations: [UnavailableConfiguration] = []
+    private(set) var refreshGeneration: UInt64 = 0
     private(set) var listFeedback: StatusMessage?
     var listError: String? { listFeedback?.text }
     private(set) var importState: ImportState = .idle
     private(set) var lastImportedName: String?
     var proposedName = ""
+    private(set) var isPerformingAction = false
+    private(set) var actionFeedback: [String: StatusMessage] = [:]
+    var actionErrors: [String: String] { actionFeedback.mapValues(\.text) }
     @ObservationIgnored private let fetchDetails: @Sendable (InterfaceName) async throws -> ConfigurationDetails
+    @ObservationIgnored private let readSource: @Sendable (InterfaceName) async throws -> ConfigurationSource
+    @ObservationIgnored private let renameConfiguration: @Sendable (InterfaceName, ConfigurationDisplayName, String) async throws -> StoredConfiguration
+    @ObservationIgnored private let saveConfiguration: @Sendable (InterfaceName, Data, String) async throws -> StoredConfiguration
+    @ObservationIgnored private let deleteConfiguration: @Sendable (InterfaceName, String) async throws -> Void
     @ObservationIgnored private var pending: PendingImport?
     @ObservationIgnored private var awaitingConfirmation: ImportConfirmation?
     @ObservationIgnored private let readFile: @Sendable (URL) async throws -> ConfigurationImportFile
@@ -37,9 +44,14 @@ final class ConfigurationWorkspaceModel {
     init(readFile: @escaping @Sendable (URL) async throws -> ConfigurationImportFile,
          list: @escaping @Sendable () async throws -> ConfigurationList,
          importConfiguration: @escaping @Sendable (Data, InterfaceName, ConfigurationDisplayName) async throws -> StoredConfiguration,
-         details: @escaping @Sendable (InterfaceName) async throws -> ConfigurationDetails = { _ in throw ConfigurationClientError.rejected(.unsupportedAction) }) {
+         details: @escaping @Sendable (InterfaceName) async throws -> ConfigurationDetails = { _ in throw ConfigurationClientError.rejected(.unsupportedAction) },
+         readSource: @escaping @Sendable (InterfaceName) async throws -> ConfigurationSource = { _ in throw ConfigurationClientError.rejected(.unsupportedAction) },
+         rename: @escaping @Sendable (InterfaceName, ConfigurationDisplayName, String) async throws -> StoredConfiguration = { _, _, _ in throw ConfigurationClientError.rejected(.unsupportedAction) },
+         save: @escaping @Sendable (InterfaceName, Data, String) async throws -> StoredConfiguration = { _, _, _ in throw ConfigurationClientError.rejected(.unsupportedAction) },
+         delete: @escaping @Sendable (InterfaceName, String) async throws -> Void = { _, _ in throw ConfigurationClientError.rejected(.unsupportedAction) }) {
         self.readFile = readFile; self.list = list; self.importConfiguration = importConfiguration
-        fetchDetails = details
+        fetchDetails = details; self.readSource = readSource; renameConfiguration = rename
+        saveConfiguration = save; deleteConfiguration = delete
     }
 
     convenience init() {
@@ -53,19 +65,101 @@ final class ConfigurationWorkspaceModel {
         }, details: { name in
             guard let client else { throw HelperClientError.peerRejected }
             return try await client.details(name)
+        }, readSource: { name in
+            guard let client else { throw HelperClientError.peerRejected }
+            return try await client.readSource(name)
+        }, rename: { name, displayName, revision in
+            guard let client else { throw HelperClientError.peerRejected }
+            return try await client.rename(name, displayName: displayName, expectedRevision: revision)
+        }, save: { name, source, revision in
+            guard let client else { throw HelperClientError.peerRejected }
+            return try await client.save(name, source: source, expectedRevision: revision)
+        }, delete: { name, revision in
+            guard let client else { throw HelperClientError.peerRejected }
+            try await client.delete(name, expectedRevision: revision)
         })
     }
 
+    var canPerformActions: Bool { !isImporting && !needsName && !isPerformingAction && listState != .loading }
+
     func details(_ name: InterfaceName) async throws -> ConfigurationDetails { try await fetchDetails(name) }
+
+    func makeEditor(for configuration: StoredConfiguration) -> ConfigurationEditorModel {
+        makeEditor(for: configuration.reference)
+    }
+
+    func makeEditor(for configuration: ConfigurationReference) -> ConfigurationEditorModel {
+        ConfigurationEditorModel(configuration: configuration, readSource: readSource, save: { [self] name, source, revision in
+            try await save(name, source: source, expectedRevision: revision)
+        }) { [weak self] record in
+            self?.accept(record)
+        }
+    }
+
+    private func save(_ name: InterfaceName, source: Data, expectedRevision: String) async throws -> StoredConfiguration {
+        guard canPerformActions else { throw HelperClientError.busy }
+        isPerformingAction = true
+        defer { isPerformingAction = false }
+        return try await saveConfiguration(name, source, expectedRevision)
+    }
+
+    @discardableResult
+    func rename(_ configuration: StoredConfiguration, to rawName: String) async -> Bool {
+        guard canPerformActions else { return false }
+        isPerformingAction = true
+        actionFeedback[configuration.id] = nil
+        defer { isPerformingAction = false }
+        do {
+            let displayName = try ConfigurationDisplayName(rawName)
+            let record = try await renameConfiguration(configuration.interfaceName, displayName, configuration.revision)
+            accept(record)
+            return true
+        } catch {
+            actionFeedback[configuration.id] = Self.feedback(for: error)
+            return false
+        }
+    }
+
+    @discardableResult
+    func delete(_ configuration: StoredConfiguration) async -> Bool {
+        await delete(configuration.reference)
+    }
+
+    @discardableResult
+    func delete(_ configuration: ConfigurationReference) async -> Bool {
+        guard canPerformActions else { return false }
+        isPerformingAction = true
+        actionFeedback[configuration.id] = nil
+        defer { isPerformingAction = false }
+        do {
+            try await deleteConfiguration(configuration.interfaceName, configuration.revision)
+            configurations.removeAll { $0.interfaceName == configuration.interfaceName }
+            unavailableConfigurations.removeAll { $0.repairReference?.interfaceName == configuration.interfaceName }
+            return true
+        } catch {
+            actionFeedback[configuration.id] = Self.feedback(for: error)
+            return false
+        }
+    }
+
+    private func accept(_ record: StoredConfiguration) {
+        unavailableConfigurations.removeAll { $0.repairReference?.interfaceName == record.interfaceName }
+        if let index = configurations.firstIndex(where: { $0.interfaceName == record.interfaceName }) {
+            configurations[index] = record
+        } else { configurations.append(record) }
+        // Metadata changes also invalidate details even when the source revision is unchanged.
+        refreshGeneration &+= 1
+    }
 
     var isImporting: Bool { importState == .reading || importState == .importing || importState == .reconciling }
     var needsName: Bool { if case .needsName = importState { true } else { false } }
-    var canChooseFile: Bool { !isImporting && !needsName && listState != .loading }
+    var canChooseFile: Bool { !isImporting && !needsName && !isPerformingAction && listState != .loading }
     var nameExplanation: String { if case .needsName(let text) = importState { text } else { "" } }
 
     func refresh() async {
-        guard !isImporting, listState != .loading else { return }
+        guard !isImporting, !isPerformingAction, listState != .loading else { return }
         await reload()
+        // A fresh attempt must retry detail failures even when the source bytes are unchanged.
         refreshGeneration &+= 1
     }
 
@@ -78,7 +172,7 @@ final class ConfigurationWorkspaceModel {
         do {
             let snapshot = try await list()
             configurations = snapshot.configurations
-            unavailableCount = snapshot.unavailableCount
+            unavailableConfigurations = snapshot.unavailableConfigurations
             listState = .loaded
             if let expected = awaitingConfirmation,
                configurations.contains(where: { $0.interfaceName == expected.name && $0.displayName == expected.displayName && $0.revision == expected.revision }) {
@@ -86,6 +180,7 @@ final class ConfigurationWorkspaceModel {
                 markImported(expected.name)
             }
         } catch HelperClientError.busy {
+            // The shared client may be serving a detail or editor request. No list was read.
             listState = previousState
             listFeedback = previousFeedback
         } catch {
@@ -215,7 +310,7 @@ final class ConfigurationWorkspaceModel {
             tone = .operationFailure(error)
         } else if let error = error as? ConfigurationClientError {
             switch error {
-            case .rejected(.nameConflict), .rejected(.displayNameConflict),
+            case .rejected(.configurationConflict), .rejected(.nameConflict), .rejected(.displayNameConflict),
                  .rejected(.notFound), .rejected(.unconfirmed), .rejected(.deadlineExpired): tone = .warning
             default: tone = .error
             }
@@ -237,7 +332,7 @@ final class ConfigurationWorkspaceModel {
         _ = try ConfigurationParser.parse(source)
     }
 
-    private static func message(for error: any Error) -> String {
+    static func message(for error: any Error) -> String {
         if error is ConfigurationDisplayNameError { return "配置显示名称需为 1–80 个字符，且不能包含斜杠。" }
         if let error = error as? ConfigurationParseError {
             if case .line(let line) = error.location { return "配置第 \(line) 行无效，请检查字段和值。" }
@@ -253,6 +348,10 @@ final class ConfigurationWorkspaceModel {
         }
         if let error = error as? ConfigurationClientError {
             switch error {
+            case .rejected(.configurationConflict): return "磁盘配置已发生变化。草稿已保留，请重新载入后核对。"
+            case .rejected(.notFound): return "配置已不存在，请重新载入列表。"
+            case .rejected(.unconfirmed): return "操作结果尚未确认，请重新载入核实；不会自动重发。"
+            case .rejected(.unsupportedAction): return "助手尚未启用此操作，请检查助手版本与运行状态。"
             case .rejected(.invalidConfiguration): return "助手校验未通过，请检查配置内容。"
             case .rejected(.nameConflict): return "已存在同名接口，未覆盖原配置。"
             case .rejected(.displayNameConflict): return "显示名称已存在，请使用其他名称。"

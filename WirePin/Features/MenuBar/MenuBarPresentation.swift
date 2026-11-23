@@ -41,7 +41,7 @@ struct MenuBarPresentation: Equatable {
     }
 
     init(helperStatus: HelperServiceStatus, listState: ConfigurationWorkspaceModel.ListState,
-         configurationCount: Int,
+         configurationCount: Int, unavailableConfigurations: [UnavailableConfiguration] = [],
          listError: String? = nil, feedback: StatusMessage?) {
         switch helperStatus {
         case .unchecked, .checking:
@@ -55,6 +55,11 @@ struct MenuBarPresentation: Equatable {
                                 detail: feedback.text, tone: feedback.tone)
             } else if let listError, listState == .unavailable {
                 notice = Notice(title: "接口列表未更新", detail: listError)
+            } else if let unavailable = unavailableConfigurations.first {
+                let reason = unavailable.failure == .invalidConfiguration ? "配置内容或接口名称无效" : "无法读取配置文件"
+                let additional = unavailableConfigurations.count > 1 ? "，另有 \(unavailableConfigurations.count - 1) 个配置不可用" : ""
+                notice = Notice(title: "部分配置不可用", detail: "\(unavailable.fileName)：\(reason)\(additional)。请在接口页面检查。",
+                                tone: unavailable.failure == .invalidConfiguration ? .error : .warning)
             } else {
                 notice = nil
             }

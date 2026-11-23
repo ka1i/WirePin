@@ -21,7 +21,8 @@ struct TunnelEngine: Sendable {
         let operationLock = try lock()
         defer { withExtendedLifetime(operationLock) {} }
         let directory = try directory()
-        var names = Set(try store.interfaceNames())
+        let list = try store.list()
+        var names = Set(list.configurations.map(\.interfaceName) + list.unavailableConfigurations.compactMap { $0.repairReference?.interfaceName })
         let sessions = try directory.exists("sessions") ? directory.child("sessions") : nil
         if installation.appIdentifier == HelperServiceIdentity.appIdentifier, let sessions {
             for file in try sessions.entryNames(maximumCount: 512) where file.hasSuffix(".conf") {

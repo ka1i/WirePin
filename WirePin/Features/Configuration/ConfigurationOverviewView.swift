@@ -42,7 +42,7 @@ struct ConfigurationOverviewView: View {
                     Button("打开设置", action: openSettings)
                 }
             case .loaded:
-                if configurations.configurations.isEmpty {
+                if configurations.configurations.isEmpty && configurations.unavailableConfigurations.isEmpty {
                     ContentUnavailableView {
                         Label("未发现可用配置", systemImage: "folder")
                     } description: {

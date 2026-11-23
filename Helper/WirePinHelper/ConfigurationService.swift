@@ -10,14 +10,17 @@ final class ConfigurationService: Sendable {
     private let store: ConfigurationStore
     private let bootSessionID: UUID
     private let now: @Sendable () throws -> UInt64
+    private let deleteConfiguration: @Sendable (InterfaceName, @Sendable () throws -> Void) throws -> Void
     private let instanceID = UUID()
     private static let replayCapacity = 128
 
-    init(store: ConfigurationStore, bootSessionID: UUID, now: @escaping @Sendable () throws -> UInt64) {
+    init(store: ConfigurationStore, bootSessionID: UUID, now: @escaping @Sendable () throws -> UInt64,
+         deleteConfiguration: @escaping @Sendable (InterfaceName, @Sendable () throws -> Void) throws -> Void = { _, _ in throw ConfigurationFailureCode.unsupportedAction }) {
         self.store = store; self.bootSessionID = bootSessionID; self.now = now
+        self.deleteConfiguration = deleteConfiguration
     }
 
-    func handle(_ data: Data, authorize: () throws -> Void = {}) throws -> Data {
+    func handle(_ data: Data, authorize: @Sendable () throws -> Void = {}) throws -> Data {
         try state.withLock { state in
             let request: ConfigurationRequest
             do { request = try ConfigurationCodec.decodeRequest(data) }
@@ -38,16 +41,32 @@ final class ConfigurationService: Sendable {
                 case .list: outcome = .listed(try store.list(validateRequest: { try authorize(); try self.validateDeadline(request) }))
                 case .details(let name):
                     outcome = .details(try store.details(name, validateRequest: { try authorize(); try self.validateDeadline(request) }))
+                case .readSource(let name):
+                    outcome = .source(try store.source(name, validateRequest: { try authorize(); try self.validateDeadline(request) }))
+                case .rename(let name, let displayName, let revision):
+                    outcome = .renamed(try store.rename(name, displayName: displayName, expectedRevision: revision, validateRequest: { try authorize(); try self.validateDeadline(request) }))
+                case .save(let name, let source, let revision):
+                    outcome = .saved(try store.save(name, source: source, expectedRevision: revision, validateRequest: { try authorize(); try self.validateDeadline(request) }))
+                case .delete(let name, let revision):
+                    try store.checkRevision(name, expectedRevision: revision)
+                    try authorize(); try validateDeadline(request)
+                    // Acquire the runtime reservation before entering the store; keep it
+                    // through revision revalidation, unlink, metadata cleanup and sync.
+                    try deleteConfiguration(name) {
+                        try self.store.delete(name, expectedRevision: revision, validateRequest: { try authorize(); try self.validateDeadline(request) })
+                    }
+                    outcome = .deleted(name)
                 case .importConfiguration(let name, let source, let displayName):
                     outcome = .imported(try store.importConfiguration(source, name: name, displayName: displayName, validateRequest: { try authorize(); try self.validateDeadline(request) }))
                 }
-            } catch let error as HelperProtocolError { outcome = .failure(ConfigurationFailureCode(error)) }
+            } catch is ConfigurationDeletionUnconfirmed { outcome = .failure(.unconfirmed) }
+            catch let error as HelperProtocolError { outcome = .failure(ConfigurationFailureCode(error)) }
             catch let code as ConfigurationFailureCode { outcome = .failure(code) }
             catch { outcome = .failure(.storageUnavailable) }
             let encoded: Data
             do { encoded = try reply(outcome, id: request.requestID, state: &state) }
             catch HelperProtocolError.messageTooLarge { return try reply(.failure(.capacityExceeded), id: request.requestID, state: &state) }
-            if case .importConfiguration = request.operation {
+            if request.operation.isMutation {
                 if state.order.count == Self.replayCapacity { state.records.removeValue(forKey: state.order.removeFirst()) }
                 state.order.append(request.requestID)
                 state.records[request.requestID] = Record(fingerprint: fingerprint, reply: encoded)

@@ -27,7 +27,7 @@ struct MenuBarPanel: View {
     private var presentation: MenuBarPresentation {
         MenuBarPresentation(helperStatus: model.helper.health.serviceStatus, listState: model.configurations.listState,
             configurationCount: model.configurations.configurations.count,
-            listError: model.configurations.listError,
+            unavailableConfigurations: model.configurations.unavailableConfigurations, listError: model.configurations.listError,
             feedback: model.feedback)
     }
 

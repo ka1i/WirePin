@@ -8,6 +8,35 @@ import WirePinCore
 struct ConfigurationDetailModelTests {
     private let source = Data("[Interface]\nPrivateKey = dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo=\nAddress = 10.0.0.1/24\n[Peer]\nPublicKey = AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\n".utf8)
 
+    @Test func confirmedRenameRefreshesDetailsWithoutChangingSourceRevision() async throws {
+        let source = source
+        let name = try InterfaceName("wg0")
+        let original = try StoredConfiguration(interfaceName: name, displayName: ConfigurationDisplayName("旧名称"), source: source)
+        let current = Mutex(original)
+        let workspace = ConfigurationWorkspaceModel(readFile: { _ in throw CocoaError(.fileReadUnknown) }, list: {
+            ConfigurationList(configurations: [current.withLock { $0 }])
+        }, importConfiguration: { _, _, _ in throw CocoaError(.fileWriteUnknown) }, rename: { name, displayName, _ in
+            let renamed = try StoredConfiguration(interfaceName: name, displayName: displayName, source: source)
+            current.withLock { $0 = renamed }
+            return renamed
+        })
+        let detail = ConfigurationDetailModel { name in
+            try ConfigurationDetails(interfaceName: name, displayName: current.withLock { $0.displayName }, source: source)
+        }
+        await workspace.refresh()
+        let first = ConfigurationDetailRequest(interfaceName: name, revision: original.revision, refreshGeneration: workspace.refreshGeneration)
+        await detail.load(first)
+        #expect(detail.snapshot?.configuration.displayName.value == "旧名称")
+
+        #expect(await workspace.rename(original, to: "新名称"))
+        let renamed = try #require(workspace.configurations.first)
+        #expect(renamed.revision == original.revision)
+        let next = ConfigurationDetailRequest(interfaceName: name, revision: renamed.revision, refreshGeneration: workspace.refreshGeneration)
+        #expect(next != first)
+        if next != first { await detail.load(next) }
+        #expect(detail.snapshot?.configuration.displayName.value == "新名称")
+    }
+
     @Test(arguments: [false, true])
     func explicitRefreshRetriesFailedDetailsWithUnchangedListRevision(listFails: Bool) async throws {
         let name = try InterfaceName("wg0"), source = source
