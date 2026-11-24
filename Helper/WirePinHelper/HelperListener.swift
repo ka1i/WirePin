@@ -28,15 +28,17 @@ final class HelperConnectionGate: Sendable {
     private let service: HealthService
     private let configurationService: ConfigurationService
     private let tunnelService: TunnelService?
+    private let journal: HelperEventJournal?
     private let onRevoke: @Sendable () -> Void
 
     init(binding: HelperTrustBinding, loadBinding: @escaping @Sendable () throws -> HelperTrustBinding,
-         service: HealthService, configurationService: ConfigurationService, tunnelService: TunnelService? = nil, onRevoke: @escaping @Sendable () -> Void) {
+         service: HealthService, configurationService: ConfigurationService, tunnelService: TunnelService? = nil, journal: HelperEventJournal? = nil, onRevoke: @escaping @Sendable () -> Void) {
         self.binding = binding
         self.loadBinding = loadBinding
         self.service = service
         self.configurationService = configurationService
         self.tunnelService = tunnelService
+        self.journal = journal
         self.onRevoke = onRevoke
     }
 
@@ -111,6 +113,15 @@ final class HelperConnectionGate: Sendable {
         }
     }
 
+    func enqueueLogs(connection: UUID, request: Data, completion: @escaping @Sendable (Data?) -> Void) {
+        let work = RequestData(request)
+        io.async { [self] in
+            defer { finishRequest(connection: connection) }
+            guard isConnected(connection), verifyBinding(), let journal, case .request(let data) = work else { completion(nil); return }
+            completion(try? journal.handle(data))
+        }
+    }
+
     private func isConnected(_ identifier: UUID) -> Bool {
         state.withLock { !$0.stopped && $0.connections.contains(identifier) }
     }
@@ -162,13 +173,13 @@ final class HelperListener: NSObject, NSXPCListenerDelegate, Sendable {
 
     init(listener: NSXPCListener, binding: HelperTrustBinding,
          loadBinding: @escaping @Sendable () throws -> HelperTrustBinding,
-         service: HealthService, configurationService: ConfigurationService, tunnelService: TunnelService? = nil, onStop: @escaping @Sendable () -> Void) throws {
+         service: HealthService, configurationService: ConfigurationService, tunnelService: TunnelService? = nil, journal: HelperEventJournal? = nil, onStop: @escaping @Sendable () -> Void) throws {
         state = OSAllocatedUnfairLock(uncheckedState: State(listener: listener))
         requirement = try binding.app.requirementString()
         managedUID = binding.managedUID
         self.onStop = onStop
         super.init()
-        let gate = HelperConnectionGate(binding: binding, loadBinding: loadBinding, service: service, configurationService: configurationService, tunnelService: tunnelService,
+        let gate = HelperConnectionGate(binding: binding, loadBinding: loadBinding, service: service, configurationService: configurationService, tunnelService: tunnelService, journal: journal,
                                         onRevoke: { [weak self] in self?.stop() })
         state.withLockUnchecked { $0.gate = gate }
         listener.setConnectionCodeSigningRequirement(requirement)
@@ -210,7 +221,7 @@ final class HelperListener: NSObject, NSXPCListenerDelegate, Sendable {
         }
     }
 
-    fileprivate enum Method { case health, configuration, tunnel }
+    fileprivate enum Method { case health, configuration, tunnel, logs }
     fileprivate func handle(connection identifier: UUID, request: Data, method: Method, reply: @escaping @Sendable (Data) -> Void) {
         let authorized = state.withLockUnchecked { state in
             guard !state.stopped, let connection = state.connections[identifier] else { return false }
@@ -228,6 +239,7 @@ final class HelperListener: NSObject, NSXPCListenerDelegate, Sendable {
         case .configuration: gate.enqueueConfiguration(connection: identifier, request: request, completion: completion)
         case .health: gate.enqueueHealth(connection: identifier, request: request, completion: completion)
         case .tunnel: gate.enqueueTunnel(connection: identifier, request: request, completion: completion)
+        case .logs: gate.enqueueLogs(connection: identifier, request: request, completion: completion)
         }
     }
 
@@ -256,6 +268,9 @@ private final class HelperEndpoint: NSObject, HelperXPCProtocol, Sendable {
     }
     func health(_ request: Data, withReply reply: @escaping @Sendable (Data) -> Void) {
         owner.handle(connection: identifier, request: request, method: .health, reply: reply)
+    }
+    func logs(_ request: Data, withReply reply: @escaping @Sendable (Data) -> Void) {
+        owner.handle(connection: identifier, request: request, method: .logs, reply: reply)
     }
     func tunnel(_ request: Data, withReply reply: @escaping @Sendable (Data) -> Void) {
         owner.handle(connection: identifier, request: request, method: .tunnel, reply: reply)

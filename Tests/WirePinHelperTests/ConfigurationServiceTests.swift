@@ -5,6 +5,27 @@ import WirePinCore
 @testable import WirePinHelper
 
 @Suite(.serialized) struct ConfigurationServiceTests {
+    @Test func mutationsRecordOutcomesOnceWithoutLoggingSource() throws {
+        let fixture = try ConfigurationStoreFixture(); defer { fixture.clean() }
+        let boot = UUID()
+        let recorded = Mutex<[LogEntry]>([])
+        let service = ConfigurationService(store: fixture.store(), bootSessionID: boot, now: { 1 },
+            record: { event, name, action in
+                recorded.withLock { $0.append(LogEntry(source: .helper, event: event, interface: name, action: action)) }
+            })
+        let name = try InterfaceName("wg0")
+        let request = ConfigurationRequest(requestID: UUID(), deadline: try deadline(boot), operation: .importConfiguration(name, fixture.source, displayName: try ConfigurationDisplayName("wg0")))
+        let data = try ConfigurationCodec.encodeRequest(request)
+        _ = try service.handle(data)
+        _ = try service.handle(data)
+        #expect(recorded.withLock { $0.map(\.event) } == [.configurationImported])
+        let conflict = ConfigurationRequest(requestID: UUID(), deadline: try deadline(boot), operation: request.operation)
+        _ = try service.handle(ConfigurationCodec.encodeRequest(conflict))
+        #expect(recorded.withLock { $0.map(\.event) } == [.configurationImported, .operationFailed])
+        #expect(recorded.withLock { $0.last?.action } == .importConfiguration)
+        #expect(recorded.withLock { $0.last?.line.hasSuffix("导入配置失败 · wg0") } == true)
+    }
+
     @Test func importedDisplayNameSurvivesAStoreReload() throws {
         let fixture = try ConfigurationStoreFixture(); defer { fixture.clean() }
         let boot = UUID()

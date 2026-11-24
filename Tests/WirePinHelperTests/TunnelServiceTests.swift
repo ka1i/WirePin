@@ -208,6 +208,36 @@ struct TunnelServiceTests {
         #expect(service.snapshot().active == nil)
     }
 
+    @Test func disconnectingAnotherInterfaceDoesNotInventAConnectionEvent() async throws {
+        let active = ActiveTunnel(name: try InterfaceName("wg0"), device: "utun1", revision: "revision", startedAt: Date())
+        let events = Mutex<[LogEvent]>([])
+        var environment = TunnelService.Environment(load: { .init(active: active, state: .active) }, save: { _ in },
+            source: { _ in Data() }, start: { _, _, _ in "" }, stop: { _ in }, running: { _ in true })
+        environment.record = { event, _, _ in events.withLock { $0.append(event) } }
+        let service = TunnelService(environment: environment)
+        _ = try service.submit(.disconnect(InterfaceName("wg1")), requestID: UUID())
+        for _ in 0..<200 where service.snapshot().operationID != nil { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(service.snapshot().active?.name == active.name)
+        #expect(events.withLock { $0 }.isEmpty)
+    }
+
+    @Test func switchingRecordsStoppingTheOldInterface() async throws {
+        let first = try InterfaceName("wg0")
+        let second = try InterfaceName("wg1")
+        let active = ActiveTunnel(name: first, device: "utun1", revision: "revision", startedAt: Date())
+        let live = Mutex(true)
+        let events = Mutex<[(LogEvent, InterfaceName?)]>([])
+        var environment = TunnelService.Environment(load: { .init(active: active, state: .active) }, save: { _ in },
+            source: { _ in Data() }, start: { _, _, _ in live.withLock { $0 = true }; return "utun2" },
+            stop: { _ in live.withLock { $0 = false } }, running: { _ in live.withLock { $0 } })
+        environment.record = { event, name, _ in events.withLock { $0.append((event, name)) } }
+        let service = TunnelService(environment: environment)
+        _ = try service.submit(.connect(second), requestID: UUID())
+        for _ in 0..<200 where events.withLock({ $0.count }) < 4 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(events.withLock { $0.map(\.0) } == [.connecting, .disconnecting, .disconnected, .connected])
+        #expect(events.withLock { $0.map(\.1) } == [second, first, first, second])
+    }
+
     @Test func invalidReplacementIsRejectedBeforeStoppingCurrentTunnel() async throws {
         let name = try InterfaceName("wg0")
         let active = ActiveTunnel(name: name, device: "utun1", revision: "revision", startedAt: Date())
@@ -221,6 +251,22 @@ struct TunnelServiceTests {
         for _ in 0..<200 where service.snapshot().operationID != nil { try await Task.sleep(for: .milliseconds(5)) }
         #expect(stops.withLock { $0 } == 0)
         #expect(service.snapshot().active?.name == name)
+    }
+
+    @Test func sourceReadFailureHasATerminalActivityEvent() async throws {
+        let events = Mutex<[LogEntry]>([])
+        var environment = TunnelService.Environment(load: { .init() }, save: { _ in },
+            source: { _ in throw POSIXError(.EIO) }, start: { _, _, _ in "utun1" },
+            stop: { _ in }, running: { _ in false })
+        environment.record = { event, name, action in
+            events.withLock { $0.append(LogEntry(source: .wireguard, event: event, interface: name, action: action)) }
+        }
+        let service = TunnelService(environment: environment)
+        _ = try service.submit(.connect(InterfaceName("wg0")), requestID: UUID())
+        for _ in 0..<200 where events.withLock({ $0.count }) < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(events.withLock { $0.map(\.event) } == [.connecting, .operationFailed])
+        #expect(events.withLock { $0.last?.action } == .connect)
+        #expect(events.withLock { $0.last?.line.hasSuffix("连接失败 · wg0") } == true)
     }
 
     @Test func disconnectCannotOverwriteUnreadableRecoveryState() throws {

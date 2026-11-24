@@ -17,7 +17,7 @@ struct HelperRequestClientTests {
 
     @Test func nonRootReplyIsRejected() async throws {
         let channel = ControlledHelperXPCChannel(uid: 501)
-        let client = try HelperRequestClient(factory: HelperXPCTransport.makeFactory(expectedHelper: HelperXPCFixtureIdentity.make(), method: .tunnel, makeChannel: { _, _ in channel }))
+        let client = try HelperRequestClient(factory: HelperXPCTransport.makeFactory(expectedHelper: HelperXPCFixtureIdentity.make(), method: .logs, makeChannel: { _, _ in channel }))
         let task = Task { try await client.request(Data([1]), id: UUID()) }
         _ = await channel.requests.next()
         channel.deliverReply(Data([2]))

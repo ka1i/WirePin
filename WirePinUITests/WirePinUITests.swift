@@ -286,7 +286,7 @@ final class WirePinUITests: XCTestCase {
         XCTAssertEqual(window.title, "隧舟 WirePin「设置」")
 
         for (page, heading, title) in [
-            ("logs", "日志尚不可用", "日志"),
+            ("logs", "workspace.logs.heading", "日志"),
             ("service", "通用", "设置"),
             ("about", "workspace.about.description", "关于")
         ] {
@@ -317,7 +317,7 @@ final class WirePinUITests: XCTestCase {
         app.typeKey("s", modifierFlags: [.control, .command])
         try await waitFor(stage: "快捷键展开侧栏") { logs.isHittable }
         logs.click()
-        try await waitFor(stage: "展开后可切换日志") { app.staticTexts["日志尚不可用"].exists }
+        try await waitFor(stage: "展开后可切换日志") { app.staticTexts["workspace.logs.heading"].exists }
     }
 
     @MainActor
@@ -338,7 +338,7 @@ final class WirePinUITests: XCTestCase {
         XCTAssertTrue(toggle.exists, window.debugDescription)
 
         for (page, heading, title) in [
-            ("logs", "日志尚不可用", "日志"),
+            ("logs", "workspace.logs.heading", "日志"),
             ("service", "通用", "设置"),
             ("about", "workspace.about.description", "关于")
         ] {
@@ -570,7 +570,7 @@ final class WirePinUITests: XCTestCase {
 
             try await waitFor(stage: "接口空状态") { app.buttons["打开设置"].isHittable }
             for (page, heading) in [
-                ("logs", "日志尚不可用"),
+                ("logs", "workspace.logs.heading"),
                 ("service", "通用"),
                 ("about", "workspace.about.description")
             ] {

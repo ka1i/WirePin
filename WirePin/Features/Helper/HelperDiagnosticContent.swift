@@ -49,7 +49,6 @@ struct HelperDiagnosticContent {
         let revision = Bundle.main.url(forResource: "GitRevision", withExtension: "txt")
             .flatMap { try? String(contentsOf: $0, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines) }
         let runtime = report.runtimeVersions
-
         let systemVersion = ProcessInfo.processInfo.operatingSystemVersionString
             .replacingOccurrences(of: "Version ", with: "", options: .anchored)
             .replacingOccurrences(of: "(Build ", with: "(")
@@ -70,7 +69,11 @@ struct HelperDiagnosticContent {
                 wg-quick：\(runtime?.wireGuardTools ?? "尚未确认")
                 wireguard-go：\(runtime?.wireguardGo ?? "尚未确认")
                 """),
-            Section(title: "最近服务事件", content: events.isEmpty ? "暂无可用事件" : events.joined(separator: "\n"))
+            Section(title: "活动接口", content: report.runningInterfaces.map {
+                $0.isEmpty ? "无" : $0.map(\.value).joined(separator: "、")
+            } ?? "尚未确认"),
+            Section(title: "最近服务事件", content: events.isEmpty ? "暂无可用事件" : events.joined(separator: "\n")),
+            Section(title: "最近运行命令", content: report.commands.isEmpty ? "暂无可用记录" : report.commands.map(\.line).joined(separator: "\n"))
         ]
     }
 }

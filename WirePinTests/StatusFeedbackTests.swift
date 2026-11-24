@@ -42,6 +42,17 @@ struct StatusFeedbackTests {
         }
     }
 
+    @Test func aLostClearReplyRemainsUnconfirmedWhileRejectionIsAnError() async throws {
+        let domain = "WirePin.status-feedback." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        for (error, tone) in [(HelperClientError.timedOut, StatusTone.warning), (.invalidReply, .warning), (.peerRejected, .error)] {
+            let logs = LogModel(defaults: defaults) { _ in throw error }
+            #expect(await logs.clear() == .unconfirmed)
+            #expect(logs.failure?.tone == tone)
+        }
+    }
+
     @Test func anUnknownSnapshotWithFailureTextStaysUnconfirmed() async {
         let model = ApplicationModel(perform: { _ in
             TunnelSnapshot(state: .unknown, failure: "运行记录未能保存，请重新检测。")

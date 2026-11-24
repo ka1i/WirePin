@@ -12,7 +12,7 @@ enum HelperDiagnosticJournal {
     }
 
     static func append(_ event: HelperDiagnosticEvent, in directory: OwnedDirectory) throws {
-        let lock = try HelperOperationLock(directory: directory, exclusive: true)
+        let lock = try HelperOperationLock(directory: directory, exclusive: true, waitForAvailability: true)
         defer { withExtendedLifetime(lock) {} }
         let events = Array(((try? read(in: directory)) ?? []).suffix(31)) + [event]
         let temporary = try directory.write(".events-" + UUID().uuidString, data: JSONEncoder().encode(events), mode: 0o600)

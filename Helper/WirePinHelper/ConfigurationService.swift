@@ -11,13 +11,16 @@ final class ConfigurationService: Sendable {
     private let bootSessionID: UUID
     private let now: @Sendable () throws -> UInt64
     private let deleteConfiguration: @Sendable (InterfaceName, @Sendable () throws -> Void) throws -> Void
+    private let record: @Sendable (LogEvent, InterfaceName?, LogAction?) -> Void
     private let instanceID = UUID()
     private static let replayCapacity = 128
 
     init(store: ConfigurationStore, bootSessionID: UUID, now: @escaping @Sendable () throws -> UInt64,
-         deleteConfiguration: @escaping @Sendable (InterfaceName, @Sendable () throws -> Void) throws -> Void = { _, _ in throw ConfigurationFailureCode.unsupportedAction }) {
+         deleteConfiguration: @escaping @Sendable (InterfaceName, @Sendable () throws -> Void) throws -> Void = { _, _ in throw ConfigurationFailureCode.unsupportedAction },
+         record: @escaping @Sendable (LogEvent, InterfaceName?, LogAction?) -> Void = { _, _, _ in }) {
         self.store = store; self.bootSessionID = bootSessionID; self.now = now
         self.deleteConfiguration = deleteConfiguration
+        self.record = record
     }
 
     func handle(_ data: Data, authorize: @Sendable () throws -> Void = {}) throws -> Data {
@@ -67,6 +70,7 @@ final class ConfigurationService: Sendable {
             do { encoded = try reply(outcome, id: request.requestID, state: &state) }
             catch HelperProtocolError.messageTooLarge { return try reply(.failure(.capacityExceeded), id: request.requestID, state: &state) }
             if request.operation.isMutation {
+                recordOutcome(outcome, operation: request.operation)
                 if state.order.count == Self.replayCapacity { state.records.removeValue(forKey: state.order.removeFirst()) }
                 state.order.append(request.requestID)
                 state.records[request.requestID] = Record(fingerprint: fingerprint, reply: encoded)
@@ -76,6 +80,24 @@ final class ConfigurationService: Sendable {
     }
 
     func rejectOversizedRequest() throws -> Data { try state.withLock { state in try reply(.failure(.messageTooLarge), id: nil, state: &state) } }
+
+    private func recordOutcome(_ outcome: ConfigurationOutcome, operation: ConfigurationOperation) {
+        let name: InterfaceName
+        let event: LogEvent
+        let action: LogAction
+        switch operation {
+        case .importConfiguration(let value, _, _): name = value; event = .configurationImported; action = .importConfiguration
+        case .rename(let value, _, _): name = value; event = .configurationRenamed; action = .renameConfiguration
+        case .save(let value, _, _): name = value; event = .configurationChanged; action = .saveConfiguration
+        case .delete(let value, _): name = value; event = .configurationDeleted; action = .deleteConfiguration
+        default: return
+        }
+        if case .failure(let code) = outcome {
+            record(code == .unconfirmed ? .stateUnconfirmed : .operationFailed, name, action)
+        } else {
+            record(event, name, action)
+        }
+    }
 
     private func reply(_ outcome: ConfigurationOutcome, id: UUID?, state: inout State) throws -> Data {
         state.sequence = try HelperReplySequence.successor(of: state.sequence)

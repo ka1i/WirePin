@@ -46,6 +46,8 @@ enum HelperRuntime {
                         bootSessionID: { try SystemContinuousClock.bootSessionID() },
                         now: { try SystemContinuousClock.continuousNanoseconds() }, serve: { binding, boot, uid, now in
                 let stopped = DispatchSemaphore(value: 0)
+                let journal = HelperEventJournal(path: installation.bindingDirectoryPath)
+                journal.record(.started)
                 let configurations = ConfigurationStore(installation: installation)
                 let tunnels = TunnelService(environment: TunnelEngine(installation: installation).environment(store: configurations))
                 let service = HealthService(bootSessionID: boot, helperEffectiveUID: uid, now: now, runtimeVersions: {
@@ -54,8 +56,9 @@ enum HelperRuntime {
                 let transport = try HelperListener(listener: NSXPCListener(machServiceName: installation.serviceLabel),
                                                    binding: binding, loadBinding: { try store.load() }, service: service,
                                                    configurationService: ConfigurationService(store: configurations, bootSessionID: boot, now: now,
-                                                       deleteConfiguration: { name, body in try tunnels.deleteConfiguration(name, body: body) }),
-                                                   tunnelService: tunnels,
+                                                       deleteConfiguration: { name, body in try tunnels.deleteConfiguration(name, body: body) },
+                                                       record: { event, name, action in journal.record(event, interface: name, action: action) }),
+                                                   tunnelService: tunnels, journal: journal,
                                                    onStop: { stopped.signal() })
                 HelperDiagnosticJournal.record(.started, installation: installation)
                 transport.activate()
@@ -83,7 +86,10 @@ enum HelperRuntime {
             let environment = injected ?? .live
             let receipt = environment.effectiveUID() == 0 ? environment.install(request)
                 : FirstInstallReceipt(requestID: request.requestID, outcome: .rejected)
-            if injected == nil, receipt.outcome == .installed { HelperDiagnosticJournal.record(.installed, installation: request.installation) }
+            if injected == nil, receipt.outcome == .installed {
+                HelperDiagnosticJournal.record(.installed, installation: request.installation)
+                HelperEventJournal(path: request.installation.bindingDirectoryPath).record(.helperInstalled)
+            }
             guard var output = try? JSONEncoder().encode(receipt) else { return EX_SOFTWARE }
             output.append(10)
             environment.writeReceipt(output)

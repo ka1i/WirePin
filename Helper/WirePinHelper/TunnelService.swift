@@ -15,6 +15,7 @@ final class TunnelService: Sendable {
         var statistics: @Sendable (ActiveTunnel) throws -> TunnelStatistics? = { _ in nil }
         var executionRevision: @Sendable (Data) throws -> String = { ConfigurationRevision.digest($0) }
         var now: @Sendable () -> Date = { Date() }
+        var record: @Sendable (LogEvent, InterfaceName?, LogAction?) -> Void = { _, _, _ in }
     }
     private struct State {
         var snapshot: TunnelSnapshot
@@ -147,7 +148,7 @@ final class TunnelService: Sendable {
             if active == nil, discovered.isEmpty, snapshot().state == .unknown, environment.discover == nil { throw TunnelFailure.unconfirmed }
             var stopped = Set<InterfaceName>()
             for target in [active].compactMap({ $0 }) + discovered where stopped.insert(target.name).inserted {
-                try stop(target)
+                try stopAndRecord(target)
             }
             guard try (environment.discover?() ?? []).isEmpty, snapshot().active == nil else { throw TunnelFailure.unconfirmed }
             state.withLock { $0.snapshot.state = .inactive; $0.snapshot.failure = nil }
@@ -163,8 +164,8 @@ final class TunnelService: Sendable {
         defer { state.withLock { $0.maintenance = false } }
         try worker.sync {
             let discovered = try environment.discover?() ?? []
-            if let active = snapshot().active, active.name == name { try stop(active) }
-            else if let active = discovered.first(where: { $0.name == name }) { try stop(active) }
+            if let active = snapshot().active, active.name == name { try stopAndRecord(active) }
+            else if let active = discovered.first(where: { $0.name == name }) { try stopAndRecord(active) }
             guard snapshot().state != .unknown else { throw TunnelFailure.unconfirmed }
             let previous = snapshot()
             _ = state.withLock { $0.snapshot.accumulatedSeconds.removeValue(forKey: name.value) }
@@ -221,16 +222,26 @@ final class TunnelService: Sendable {
 
     private func perform(_ operation: TunnelOperation) {
         var attempted: ActiveTunnel?
+        let name: InterfaceName?
+        let action: LogAction?
+        switch operation {
+        case .connect(let target): name = target; action = .connect
+        case .disconnect(let target): name = target; action = .disconnect
+        default: name = nil; action = nil
+        }
+        var result: LogEvent? = .operationFailed
         do {
             switch operation {
             case .connect(let name):
+                environment.record(.connecting, name, action)
                 let source = try environment.source(name)
                 let executionRevision = try environment.executionRevision(source)
                 let cancelled: @Sendable () -> Bool = { [self] in state.withLock { $0.cancellation } }
                 guard !cancelled() else { throw CancellationError() }
+                result = .connected
                 if let active = snapshot().active {
                     if active.name == name, try environment.running(active) { break }
-                    try stop(active)
+                    try stopAndRecord(active)
                 }
                 guard !cancelled() else { throw CancellationError() }
                 // Persist ownership before wg-quick can create an interface, so a daemon restart can recover it.
@@ -250,7 +261,11 @@ final class TunnelService: Sendable {
                 guard try environment.running(active) else { throw TunnelFailure.unconfirmed }
             case .disconnect(let name):
                 if let active = snapshot().active, active.name == name {
+                    environment.record(.disconnecting, name, action)
                     try stop(active)
+                    result = .disconnected
+                } else {
+                    result = nil
                 }
             default: throw TunnelFailure.invalidRequest
             }
@@ -271,6 +286,7 @@ final class TunnelService: Sendable {
                 value.snapshot.state = cleanupFailed || value.snapshot.active != nil ? .unknown : (error is CancellationError ? .inactive : .failed)
                 value.snapshot.failure = error is CancellationError && !cleanupFailed ? nil : "操作未完成，请重新检测实际接口状态。"
             }
+            result = snapshot().state == .unknown ? .stateUnconfirmed : (error is CancellationError ? .cancelled : .operationFailed)
         }
         state.withLock {
             $0.snapshot.operationID = nil
@@ -279,7 +295,9 @@ final class TunnelService: Sendable {
         do { try environment.save(snapshot()) }
         catch {
             state.withLock { $0.snapshot.state = .unknown; $0.snapshot.failure = "运行记录未能保存，请重新检测。" }
+            result = .stateUnconfirmed
         }
+        if let result { environment.record(result, name, action) }
     }
 
     private func stop(_ active: ActiveTunnel) throws {
@@ -287,6 +305,17 @@ final class TunnelService: Sendable {
         do { try environment.stop(active) } catch { stopError = error }
         guard try !environment.running(active) else { throw stopError ?? TunnelFailure.unconfirmed }
         try settle(active, through: environment.now())
+    }
+
+    private func stopAndRecord(_ active: ActiveTunnel) throws {
+        environment.record(.disconnecting, active.name, .disconnect)
+        do {
+            try stop(active)
+            environment.record(.disconnected, active.name, .disconnect)
+        } catch {
+            environment.record(.stateUnconfirmed, active.name, .disconnect)
+            throw error
+        }
     }
 
     private func settle(_ active: ActiveTunnel, through end: Date) throws {

@@ -12,7 +12,7 @@ public enum HelperRegistration: String, Codable, Sendable {
     case registered, absent, unknown
 }
 
-/// Only fixed event codes cross the diagnostic boundary, never command output or configuration data.
+/// Installation lifecycle events remain separate from redacted runtime command diagnostics.
 public enum HelperDiagnosticEvent: String, Codable, Sendable {
     case started, startupRejected, installed, repaired, restarted, uninstalled, failed
 }
@@ -24,18 +24,22 @@ public struct HelperDiagnosticReport: Codable, Equatable, Sendable {
     public let installedRevision: String?
     public let events: [HelperDiagnosticEvent]
     public let runtimeVersions: WireGuardRuntimeVersions?
+    public let runningInterfaces: [InterfaceName]?
+    public let commands: [CommandDiagnostic]
 
     public init(installation: HelperInstallationCondition, registration: HelperRegistration,
-                identityMatches: Bool? = nil, installedRevision: String? = nil, events: [HelperDiagnosticEvent] = [], runtimeVersions: WireGuardRuntimeVersions? = nil) {
+                identityMatches: Bool? = nil, installedRevision: String? = nil, events: [HelperDiagnosticEvent] = [], runtimeVersions: WireGuardRuntimeVersions? = nil, runningInterfaces: [InterfaceName]? = nil, commands: [CommandDiagnostic] = []) {
         self.installation = installation
         self.registration = registration
         self.identityMatches = identityMatches
         self.installedRevision = installedRevision
         self.events = Array(events.suffix(32))
         self.runtimeVersions = runtimeVersions
+        self.runningInterfaces = runningInterfaces
+        self.commands = Array(commands.suffix(4))
     }
 
-    private enum CodingKeys: String, CodingKey { case installation, registration, identityMatches, installedRevision, events, runtimeVersions }
+    private enum CodingKeys: String, CodingKey { case installation, registration, identityMatches, installedRevision, events, runtimeVersions, runningInterfaces, commands }
     public init(from decoder: any Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         installation = try fields.decode(HelperInstallationCondition.self, forKey: .installation)
@@ -44,6 +48,9 @@ public struct HelperDiagnosticReport: Codable, Equatable, Sendable {
         installedRevision = try fields.decodeIfPresent(String.self, forKey: .installedRevision)
         events = try fields.decode([HelperDiagnosticEvent].self, forKey: .events)
         runtimeVersions = try fields.decodeIfPresent(WireGuardRuntimeVersions.self, forKey: .runtimeVersions)
+        runningInterfaces = try fields.decodeIfPresent([InterfaceName].self, forKey: .runningInterfaces)
+        commands = try fields.decodeIfPresent([CommandDiagnostic].self, forKey: .commands) ?? []
+        guard commands.count <= 4, (runningInterfaces?.count ?? 0) <= ConfigurationLimits.maximumConfigurations else { throw HelperProtocolError.invalidRequest }
         guard events.count <= 32, installedRevision.map({ value in
             value.utf8.count == 40 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
         }) ?? true else { throw HelperProtocolError.invalidRequest }

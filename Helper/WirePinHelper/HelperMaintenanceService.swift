@@ -20,7 +20,26 @@ struct HelperMaintenanceService {
             let event: HelperDiagnosticEvent = result.outcome == .completed
                 ? (request.operation == .repair ? .repaired : request.operation == .restart ? .restarted : .uninstalled) : .failed
             try? HelperDiagnosticJournal.append(event, in: binding)
-
+            let activity: LogEvent
+            if result.outcome == .completed {
+                activity = switch request.operation {
+                case .repair: .helperRepaired
+                case .restart: .helperRestarted
+                case .uninstall: .helperUninstalled
+                case .inspect: .maintenance
+                }
+            } else {
+                activity = result.outcome == .unconfirmed || result.outcome == .rollbackIncomplete ? .stateUnconfirmed : .operationFailed
+            }
+            if let path = try? OwnedDirectory.path(binding.fd) {
+                let action: LogAction? = switch request.operation {
+                case .repair: .repairHelper
+                case .restart: .restartHelper
+                case .uninstall: .uninstallHelper
+                case .inspect: nil
+                }
+                HelperEventJournal(path: path, owner: expectedOwner).record(activity, action: action)
+            }
         }
         return result
     }
@@ -135,7 +154,6 @@ struct HelperMaintenanceService {
                 result.append(try OwnedFileSystemEntry(parent: parent, name: name, directory: false))
             }
         }
-
         if let binding = directories.binding, try binding.exists("tools") {
             result += try WireGuardRuntimeInstaller.entries(in: binding, name: "tools")
         }
@@ -177,12 +195,15 @@ struct HelperMaintenanceService {
                let expected = try? PropertyListSerialization.propertyList(from: HelperInstallationTransaction.daemonPlist(installation), format: nil) as? NSDictionary {
                 plistMatches = actual == expected
             }
+            let engine = TunnelEngine(installation: installation, lockOperations: false)
+            let running = try? engine.discover(store: ConfigurationStore(installation: installation, lockOperations: false)).map(\.name)
+            let commands = (try? HelperEventJournal(path: installation.bindingDirectoryPath, owner: expectedOwner).read())?.compactMap(\.diagnostic) ?? []
             return HelperDiagnosticReport(installation: !residueExists && helperExists && identityExists && plistMatches && identityMatches == true ? .installed : .needsRepair,
                                           registration: registration, identityMatches: identityMatches, installedRevision: binding?.revision, events: events,
                                           runtimeVersions: directories.binding.flatMap { directory in
                                               guard let path = try? OwnedDirectory.path(directory.fd) else { return nil }
                                               return try? WireGuardRuntime.load(directory: URL(fileURLWithPath: path + "/tools"), owner: expectedOwner).versions
-                                          })
+                                          }, runningInterfaces: running, commands: commands)
         } catch {
             return HelperDiagnosticReport(installation: .unknown, registration: registration, events: events)
         }

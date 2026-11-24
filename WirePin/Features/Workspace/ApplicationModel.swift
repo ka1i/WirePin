@@ -29,15 +29,18 @@ final class ApplicationModel {
     @ObservationIgnored private let exitRecovery = ExitRecovery()
     @ObservationIgnored private let perform: @Sendable (TunnelOperation) async throws -> TunnelSnapshot
     @ObservationIgnored private let sample: @Sendable () async throws -> TunnelStatistics?
+    @ObservationIgnored private let record: @MainActor (LogEvent, InterfaceName?, LogAction?) -> Void
 
     init(configurations: ConfigurationWorkspaceModel = ConfigurationWorkspaceModel(),
          helper: HelperModel = HelperModel(),
          perform: @escaping @Sendable (TunnelOperation) async throws -> TunnelSnapshot = { try await HelperTunnelClient().perform($0) },
-         sample: @escaping @Sendable () async throws -> TunnelStatistics? = { try await HelperTunnelClient().statistics() }) {
+         sample: @escaping @Sendable () async throws -> TunnelStatistics? = { try await HelperTunnelClient().statistics() },
+         record: @escaping @MainActor (LogEvent, InterfaceName?, LogAction?) -> Void = { LogModel.shared.record($0, interface: $1, action: $2) }) {
         self.configurations = configurations
         self.helper = helper
         self.perform = perform
         self.sample = sample
+        self.record = record
     }
 
     var hasBlockingOperation: Bool {
@@ -46,6 +49,7 @@ final class ApplicationModel {
 
     func start() {
         guard watcher == nil else { return }
+        record(.started, nil, nil)
         watcher = Task { [weak self] in
             await self?.configurations.refresh()
             await self?.refreshHelperAutomatically()
@@ -131,6 +135,7 @@ final class ApplicationModel {
         requestGeneration += 1
         statusObservation = .failed
         statisticsUnavailable = true
+        if tunnel.state != .unknown { record(.stateUnconfirmed, tunnel.active?.name, nil) }
         tunnel.state = .unknown
         feedback = StatusMessage("无法核实当前隧道状态，请检查可信后端助手。", tone: .warning)
     }
@@ -170,6 +175,14 @@ final class ApplicationModel {
         if tunnel.target == name, let id = tunnel.operationID { operation = .cancel(id) }
         else { operation = tunnel.active?.name == name ? .disconnect(name) : .connect(name) }
         requestGeneration += 1
+        let event: LogEvent
+        let action: LogAction
+        switch operation {
+        case .cancel: event = .cancelling; action = .cancel
+        case .disconnect: event = .disconnecting; action = .disconnect
+        default: event = .connecting; action = .connect
+        }
+        record(event, name, action)
         submitting = true
         defer { submitting = false }
         do {
@@ -181,6 +194,7 @@ final class ApplicationModel {
             statusObservation = .failed
             tunnel.state = .unknown
             feedback = StatusMessage("操作结果未确认，请重新检测。", tone: .warning)
+            record(.stateUnconfirmed, name, action)
         }
     }
 

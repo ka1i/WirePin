@@ -78,6 +78,23 @@ final class HelperMaintenanceServiceTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.helper.path))
     }
 
+    func testUnconfirmedRestartKeepsItsActionInTheJournal() throws {
+        let fixture = try InstallFixture()
+        XCTAssertEqual(fixture.install(), .installed)
+        let dependencies = HelperInstallationTransaction.Dependencies(validateIdentity: { _ in },
+            executablePath: { fixture.source.path }, validateStagedHelper: { _, _ in }, launchctl: { arguments in
+            if arguments.first == "kickstart" { return 1 }
+            return try fixture.launch.run(arguments)
+        }, cancelled: { false }, prepareRuntime: InstallFixture.prepareRuntime, verifyTunnelAbsence: { _ in })
+        let service = HelperMaintenanceService(rootDirectoryFD: fixture.rootFD, expectedOwner: getuid(), dependencies: dependencies)
+        XCTAssertEqual(service.perform(.init(operation: .restart, authorization: fixture.request)).outcome, .unconfirmed)
+        let journal = HelperEventJournal(path: fixture.binding.deletingLastPathComponent().path, owner: getuid())
+        let entry = try XCTUnwrap(journal.read().last)
+        XCTAssertEqual(entry.event, .stateUnconfirmed)
+        XCTAssertEqual(entry.action, .restartHelper)
+        XCTAssertTrue(entry.line.hasSuffix("重启助手结果未确认"))
+    }
+
     func testRepairVerifiesIdleRuntimeWithoutStoppingTunnels() throws {
         let fixture = try InstallFixture()
         XCTAssertEqual(fixture.install(), .installed)

@@ -41,12 +41,14 @@ struct WireGuardRuntime {
     }
 
     static func execute(_ url: URL, _ arguments: [String], environment: [String: String]? = nil,
-                        timeout: TimeInterval = 10, cancelled: () -> Bool = { false }) throws -> String {
+                        timeout: TimeInterval = 10, cancelled: () -> Bool = { false }, observe: (CommandRunner.Result, TimeInterval) -> Void = { _, _ in }) throws -> String {
         let process = Process()
         process.executableURL = url; process.arguments = arguments
         process.environment = environment ?? ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C"]
         process.standardInput = FileHandle.nullDevice
+        let started = ProcessInfo.processInfo.systemUptime
         let result = try CommandRunner.run(process, outputLimit: 524_288, timeout: timeout, shouldCancel: cancelled)
+        observe(result, ProcessInfo.processInfo.systemUptime - started)
         if result.cancelled { throw CancellationError() }
         guard result.status == 0, !result.timedOut, !result.outputLimitExceeded else { throw WireGuardRuntimeError.commandFailed }
         return String(decoding: result.output, as: UTF8.self)

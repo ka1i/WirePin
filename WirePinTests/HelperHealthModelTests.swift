@@ -212,6 +212,46 @@ struct HelperHealthModelTests {
         #expect(model.state == .failed(.transportFailure))
     }
 
+    @Test(arguments: [false, true])
+    func cancelledProbeIgnoresLateReplies(fails: Bool) async throws {
+        let replies = DeferredReply<HelperHealthObservation>()
+        var requests = replies.requests.makeAsyncIterator()
+        var events: [LogEvent] = []
+        let model = HelperHealthModel(record: { event, _ in events.append(event) }) { try await replies.value() }
+        let probe = Task { await model.refresh() }
+        let pending = try #require(await requests.next())
+        probe.cancel()
+        if fails { pending.resume(throwing: HelperClientError.transportFailure) }
+        else {
+            pending.resume(returning: HelperHealthObservation(requestID: UUID(), serviceInstanceID: UUID(), sequence: 1,
+                observedAt: ContinuousInstant(bootSessionID: UUID(), continuousNanoseconds: 1)))
+        }
+        await probe.value
+        #expect(events.isEmpty)
+        #expect(model.state == .unchecked)
+        #expect(model.lastCompletedState == nil)
+    }
+
+    @Test func repeatedProbeFailuresAreLoggedOnceUntilRecovery() async {
+        let calls = Mutex(0)
+        var events: [LogEvent] = []
+        var actions: [LogAction] = []
+        let model = HelperHealthModel(record: { event, action in
+            events.append(event); actions.append(action)
+        }) {
+            if calls.withLock({ $0 += 1; return $0 }) != 3 { throw HelperClientError.transportFailure }
+            return HelperHealthObservation(requestID: UUID(), serviceInstanceID: UUID(), sequence: 1,
+                observedAt: ContinuousInstant(bootSessionID: UUID(), continuousNanoseconds: 1))
+        }
+        await model.refresh()
+        await model.refresh()
+        #expect(events == [.operationFailed])
+        #expect(actions == [.checkHelper])
+        await model.refresh()
+        await model.refresh()
+        #expect(events == [.operationFailed, .operationFailed])
+    }
+
     @Test func aFailedHealthCheckKeepsItsWarningDuringTheNextPoll() async {
         let (stream, continuation) = AsyncStream<Void>.makeStream()
         let calls = Mutex(0)

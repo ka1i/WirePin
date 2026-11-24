@@ -12,7 +12,8 @@ struct TunnelEngine: Sendable {
 
     func environment(store: ConfigurationStore) -> TunnelService.Environment {
         .init(load: load, save: save, source: { try store.readSource($0) }, start: start, stop: stop, running: running, discover: { try discover(store: store) }, statistics: statistics,
-              executionRevision: { try ConfigurationRevision.digest(ConfigurationRuntimeSource.render($0)) })
+              executionRevision: { try ConfigurationRevision.digest(ConfigurationRuntimeSource.render($0)) },
+              record: { event, name, action in HelperEventJournal(path: installation.bindingDirectoryPath).record(event, source: .wireguard, interface: name, action: action) })
     }
 
     /// Reconcile configuration names and surviving execution snapshots with the live runtime.
@@ -139,7 +140,7 @@ struct TunnelEngine: Sendable {
         _ = try sessions.write(file, data: ConfigurationRuntimeSource.render(source), mode: 0o600)
         let path = try OwnedDirectory.path(sessions.fd) + "/" + file
         do {
-            _ = try WireGuardRuntime.execute(runtime.bash, [runtime.wgQuick.path, "up", path], environment: environment(runtime), timeout: 20, cancelled: cancelled)
+            try execute(.up, name: name, runtime: runtime, path: path, timeout: 20, cancelled: cancelled)
             guard let device = try device(for: name), try interfaces(runtime).contains(device) else { throw TunnelFailure.unconfirmed }
             return device
         } catch {
@@ -164,7 +165,7 @@ struct TunnelEngine: Sendable {
             try prepareStopSnapshot(active)
             try Self.restoreMapping(in: URL(fileURLWithPath: "/var/run/wireguard"), name: runtimeName(active.name), device: knownDevice)
             var stopError: (any Error)?
-            do { _ = try WireGuardRuntime.execute(runtime.bash, [runtime.wgQuick.path, "down", snapshot.path], environment: environment(runtime), timeout: 15) }
+            do { try execute(.down, name: active.name, runtime: runtime, path: snapshot.path, timeout: 15) }
             catch { stopError = error }
             guard try !interfaces(runtime).contains(knownDevice) else { throw stopError ?? TunnelFailure.unconfirmed }
         } else if knownDevice == nil, try device(for: active.name) != nil { throw TunnelFailure.unconfirmed }
@@ -216,6 +217,32 @@ struct TunnelEngine: Sendable {
         let source = try sessionSource(active.name)
         guard ConfigurationRevision.digest(source) == (active.executionRevision ?? active.revision) else { throw TunnelFailure.unconfirmed }
         _ = try sessions.write(file, data: source, mode: 0o600)
+    }
+
+    private func execute(_ command: CommandDiagnostic.Command, name: InterfaceName, runtime: WireGuardRuntime,
+                         path: String, timeout: TimeInterval, cancelled: () -> Bool = { false }) throws {
+        let journal = HelperEventJournal(path: installation.bindingDirectoryPath)
+        let started = ProcessInfo.processInfo.systemUptime
+        var observed = false
+        do {
+            _ = try WireGuardRuntime.execute(runtime.bash, [runtime.wgQuick.path, command.rawValue, path],
+                environment: environment(runtime), timeout: timeout, cancelled: cancelled) { result, seconds in
+                    observed = true
+                    let outcome: CommandDiagnostic.Outcome = result.cancelled ? .cancelled : result.timedOut ? .timedOut :
+                        result.outputLimitExceeded ? .outputLimitExceeded : result.status == 0 ? .succeeded : .failed
+                    journal.record(.commandCompleted, source: .wireguard, interface: name,
+                        diagnostic: CommandDiagnostic(command: command, outcome: outcome, exitStatus: result.status,
+                            durationMilliseconds: Int(seconds * 1000), standardOutput: String(decoding: result.output, as: UTF8.self),
+                            standardError: String(decoding: result.errorOutput, as: UTF8.self)))
+                }
+        } catch {
+            if !observed {
+                journal.record(.commandCompleted, source: .wireguard, interface: name,
+                    diagnostic: CommandDiagnostic(command: command, outcome: .launchFailed, exitStatus: nil,
+                        durationMilliseconds: Int((ProcessInfo.processInfo.systemUptime - started) * 1000), standardError: error.localizedDescription))
+            }
+            throw error
+        }
     }
 
     private func runtime() throws -> WireGuardRuntime { try WireGuardRuntime.load(directory: runtimeDirectory ?? root.appendingPathComponent("tools")) }

@@ -18,7 +18,7 @@ struct ApplicationModelTests {
         let model = ApplicationModel(helper: helper, perform: { _ in
             statusCalls.withLock { $0 += 1 }
             return .init(state: .inactive)
-        }, sample: { nil })
+        }, sample: { nil }, record: { _, _, _ in })
 
         for _ in 0..<3 {
             await model.refreshHelperAutomatically()
@@ -27,6 +27,34 @@ struct ApplicationModelTests {
 
         #expect(healthCalls.withLock { $0 } == 1)
         #expect(statusCalls.withLock { $0 } == 3)
+    }
+
+    @Test func unavailableHelperStopsAutomaticStatusRequests() async {
+        let clock = HealthCheckClock()
+        let healthCalls = Mutex(0)
+        let statusCalls = Mutex(0)
+        let health = HelperHealthModel(now: { clock.now }) {
+            healthCalls.withLock { $0 += 1 }
+            throw HelperClientError.transportFailure
+        }
+        let helper = HelperModel(health: health) { _ in
+            throw HelperInstallError.authorizationCancelled
+        }
+        let model = ApplicationModel(helper: helper, perform: { _ in
+            statusCalls.withLock { $0 += 1 }
+            return .init(state: .inactive)
+        }, sample: { nil }, record: { _, _, _ in })
+
+        for _ in 0..<8 {
+            await model.refreshHelperAutomatically()
+            await model.refreshAutomatically()
+            clock.advance(by: .seconds(3))
+        }
+
+        #expect(healthCalls.withLock { $0 } == 4)
+        #expect(statusCalls.withLock { $0 } == 0)
+        #expect(model.tunnel.state == .unknown)
+        #expect(model.statusObservation == .failed)
     }
 
     @Test func slowHealthCheckDoesNotPauseStatusOrTrafficSampling() async throws {
@@ -46,7 +74,7 @@ struct ApplicationModelTests {
         }, sample: {
             sampleCalls.withLock { $0 += 1 }
             return statistics
-        })
+        }, record: { _, _, _ in })
         let observation = HelperHealthObservation(requestID: UUID(), serviceInstanceID: UUID(), sequence: 1,
             observedAt: ContinuousInstant(bootSessionID: UUID(), continuousNanoseconds: 1))
         let initial = Task { await model.refreshHelperAutomatically() }
@@ -69,35 +97,6 @@ struct ApplicationModelTests {
         #expect(statusCalls.withLock { $0 } == 3)
     }
 
-
-    @Test func unavailableHelperStopsAutomaticStatusRequests() async {
-        let clock = HealthCheckClock()
-        let healthCalls = Mutex(0)
-        let statusCalls = Mutex(0)
-        let health = HelperHealthModel(now: { clock.now }) {
-            healthCalls.withLock { $0 += 1 }
-            throw HelperClientError.transportFailure
-        }
-        let helper = HelperModel(health: health) { _ in
-            throw HelperInstallError.authorizationCancelled
-        }
-        let model = ApplicationModel(helper: helper, perform: { _ in
-            statusCalls.withLock { $0 += 1 }
-            return .init(state: .inactive)
-        }, sample: { nil })
-
-        for _ in 0..<8 {
-            await model.refreshHelperAutomatically()
-            await model.refreshAutomatically()
-            clock.advance(by: .seconds(3))
-        }
-
-        #expect(healthCalls.withLock { $0 } == 4)
-        #expect(statusCalls.withLock { $0 } == 0)
-        #expect(model.tunnel.state == .unknown)
-        #expect(model.statusObservation == .failed)
-    }
-
     @Test func healthyRecheckRestoresAutomaticStatusMonitoring() async {
         let clock = HealthCheckClock()
         let available = Mutex(false)
@@ -113,7 +112,7 @@ struct ApplicationModelTests {
         let model = ApplicationModel(helper: helper, perform: { _ in
             statusCalls.withLock { $0 += 1 }
             return .init(state: .inactive)
-        }, sample: { nil })
+        }, sample: { nil }, record: { _, _, _ in })
         for _ in 0..<4 {
             await model.refreshHelperAutomatically()
             await model.refreshAutomatically()
@@ -142,7 +141,7 @@ struct ApplicationModelTests {
             throw HelperInstallError.authorizationCancelled
         }
         let model = ApplicationModel(helper: helper, perform: { _ in try await statuses.value() },
-                                     sample: { nil })
+                                     sample: { nil }, record: { _, _, _ in })
         let older = Task {
             await model.refreshHelperAutomatically()
             await model.refreshAutomatically()
@@ -178,7 +177,7 @@ struct ApplicationModelTests {
         let model = ApplicationModel(helper: helper, perform: { _ in try await statuses.value() }, sample: {
             sampleCalls.withLock { $0 += 1 }
             return waitingForStatistics ? try await samples.value() : nil
-        })
+        }, record: { _, _, _ in })
         let active = ActiveTunnel(name: try InterfaceName("wg0"), device: "utun7", revision: "revision", startedAt: .now)
         let refresh = Task {
             await model.refreshHelperAutomatically()
@@ -230,6 +229,19 @@ struct ApplicationModelTests {
         await model.refresh()
         #expect(await model.stopForExit() == false)
         #expect(operations.withLock { $0 } == [.status, .stopForExit])
+    }
+
+    @Test func cancellationRecordsTheRequestedAction() async throws {
+        let name = try InterfaceName("wg0")
+        let operationID = UUID()
+        var events: [LogEvent] = []
+        let model = ApplicationModel(perform: { operation in
+            if operation == .status { return .init(state: .connecting, target: name, operationID: operationID) }
+            return .init(state: .inactive)
+        }, sample: { nil }, record: { event, _, _ in events.append(event) })
+        await model.refresh()
+        await model.toggle(name)
+        #expect(events == [.cancelling])
     }
 
     @Test func newerRefreshWinsWhenStatusRepliesArriveOutOfOrder() async throws {

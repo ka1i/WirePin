@@ -125,6 +125,28 @@ private actor ConfigurationDetailFailureGate {
     func resume() { continuation?.resume(); continuation = nil }
 }
 
+struct ConfigurationWorkspaceRefreshTests {
+    @Test func refreshUsesOnlyTheSelectedPagesBusyState() {
+        let logs = WorkspaceRefreshTarget(selection: .logs)
+        #expect(logs == .logs)
+        #expect(logs?.isBusy(interfaces: true, logs: false, service: true) == false)
+        #expect(logs?.isBusy(interfaces: false, logs: true, service: false) == true)
+        #expect(logs?.title == "重新载入日志")
+        #expect(logs?.help == "重新载入日志")
+        #expect(logs?.accessibilityIdentifier == "workspace.logs.refresh")
+        let interfaces = WorkspaceRefreshTarget(selection: .interface("wg0"))
+        #expect(interfaces?.isBusy(interfaces: false, logs: true, service: true) == false)
+        #expect(interfaces?.isBusy(interfaces: true, logs: false, service: false) == true)
+        #expect(interfaces?.accessibilityIdentifier == "workspace.configurations.refresh")
+        #expect(WorkspaceRefreshTarget(selection: nil) == .interfaces)
+        let service = WorkspaceRefreshTarget(selection: .service)
+        #expect(service?.isBusy(interfaces: true, logs: true, service: false) == false)
+        #expect(service?.isBusy(interfaces: false, logs: false, service: true) == true)
+        #expect(service?.title == "重新检测助手")
+        #expect(WorkspaceRefreshTarget(selection: .about) == nil)
+    }
+}
+
 @MainActor
 struct ConfigurationListenPortTests {
     struct Case: Sendable {

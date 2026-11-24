@@ -28,6 +28,7 @@ final class HelperHealthModel {
     @ObservationIgnored private var nextAutomaticCheckAt: ContinuousClock.Instant?
     @ObservationIgnored private let now: () -> ContinuousClock.Instant
     @ObservationIgnored private let check: @Sendable () async throws -> HelperHealthObservation
+    @ObservationIgnored private let record: @MainActor (LogEvent, LogAction) -> Void
     @ObservationIgnored private let inspectInstallation: () -> HelperInstallationPresence
 
     var displayState: State {
@@ -40,25 +41,28 @@ final class HelperHealthModel {
 
     var statusTone: StatusTone { serviceStatus.tone }
 
-    init(inspectInstallation: @escaping () -> HelperInstallationPresence = { .unknown },
+    init(record: @escaping @MainActor (LogEvent, LogAction) -> Void = { _, _ in },
+         inspectInstallation: @escaping () -> HelperInstallationPresence = { .unknown },
          now: @escaping () -> ContinuousClock.Instant = { .now },
          check: @escaping @Sendable () async throws -> HelperHealthObservation) {
+        self.record = record
         self.inspectInstallation = inspectInstallation
         self.now = now
         self.check = check
     }
 
     convenience init() {
+        let record: @MainActor (LogEvent, LogAction) -> Void = { LogModel.shared.record($0, action: $1) }
         guard let identifier = Bundle.main.bundleIdentifier,
               let installation = try? HelperInstallation(appIdentifier: identifier) else {
-            self.init() { throw HelperClientError.peerRejected }
+            self.init(record: record) { throw HelperClientError.peerRejected }
             return
         }
         let client = try? HelperHealthClient(
             expectedHelper: ExactCodeIdentity(signingIdentifier: HelperServiceIdentity.helperIdentifier, cdhash: BuiltHelperIdentity.cdhash),
             serviceName: installation.serviceLabel
         )
-        self.init(inspectInstallation: {
+        self.init(record: record, inspectInstallation: {
             .observe(paths: [installation.helperPath, installation.daemonPath, installation.bindingDirectoryPath],
                      stagingPath: installation.stagingDirectoryPath)
         }) {
@@ -143,10 +147,15 @@ final class HelperHealthModel {
             guard !Task.isCancelled else { state = lastCompletedState ?? .unchecked; return }
             consecutiveFailures += 1
             availabilityRevision += 1
+            let previous = lastCompletedState
             installationPresence = inspectInstallation()
             state = .failed(error as? HelperClientError ?? .transportFailure)
             lastCompletedState = state
             nextAutomaticCheckAt = now().advanced(by: Self.retryInterval)
+            switch previous {
+            case .failed?: break
+            default: record(.operationFailed, .checkHelper)
+            }
         }
     }
 

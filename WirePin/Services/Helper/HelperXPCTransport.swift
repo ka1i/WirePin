@@ -24,7 +24,7 @@ typealias HelperXPCChannelBuilder = @Sendable (
 /// callbacks outside Swift's exclusive sending regions, hence the lock's unchecked storage.
 /// Handlers capture this owner weakly. Only fixed faults or root, bounded replies enter Tasks.
 final class HelperXPCTransport: HelperTransport, Sendable {
-    enum Method: Sendable { case health, configuration, tunnel }
+    enum Method: Sendable { case health, configuration, tunnel, logs }
     private let method: Method
     private struct State {
         var channel: (any HelperXPCChannel)?
@@ -87,6 +87,7 @@ final class HelperXPCTransport: HelperTransport, Sendable {
             case .health: health.health(data, withReply: reply)
             case .configuration: health.configuration(data, withReply: reply)
             case .tunnel: health.tunnel(data, withReply: reply)
+            case .logs: health.logs(data, withReply: reply)
             }
         }
     }

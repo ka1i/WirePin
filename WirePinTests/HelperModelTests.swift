@@ -142,6 +142,38 @@ struct HelperModelTests {
         }
     }
 
+    @Test func diagnosticsKeepMissingRuntimeAndInterfaceObservationsUnknown() async {
+        let health = HelperHealthModel { throw HelperClientError.transportFailure }
+        let model = HelperModel(health: health) { operation in
+            Self.receipt(operation, .completed, installation: .unknown, registration: .unknown)
+        }
+        await model.run(.inspect)
+        #expect(model.diagnosticText.contains("wg：尚未确认"))
+        #expect(model.diagnosticText.contains("## 活动接口\n尚未确认"))
+        #expect(!model.diagnosticText.contains("## 活动接口\n无"))
+    }
+
+    @Test func diagnosticCopyKeepsRuntimeVersionsAndCommandDetailsInTheirGroups() async {
+        let health = HelperHealthModel { throw HelperClientError.transportFailure }
+        let model = HelperModel(health: health) { operation in
+            HelperMaintenanceReceipt(requestID: UUID(), operation: operation, outcome: .completed,
+                report: HelperDiagnosticReport(installation: .installed, registration: .registered,
+                    identityMatches: true, installedRevision: String(repeating: "a", count: 40),
+                    events: [.started, .repaired],
+                    runtimeVersions: WireGuardRuntimeVersions(wireGuardTools: "1.0.20260223", wireguardGo: "0.0.20250522", bash: "5.3.0"),
+                    runningInterfaces: [],
+                    commands: [CommandDiagnostic(command: .up, outcome: .failed, exitStatus: 1,
+                        durationMilliseconds: 25, standardError: "operation failed")]))
+        }
+        await model.run(.inspect)
+        let text = model.diagnosticText
+        #expect(text.hasPrefix("## 系统\nmacOS："))
+        #expect(text.contains("## WireGuard Tools\nwg：1.0.20260223\nwg-quick：1.0.20260223\nwireguard-go：0.0.20250522"))
+        #expect(text.contains("## 活动接口\n无"))
+        #expect(text.contains("## 最近服务事件\n服务启动\n安装或修复完成"))
+        #expect(text.contains("## 最近运行命令\nwg-quick up 失败 · 25 ms · 退出码 1\n  stderr | operation failed"))
+    }
+
     @Test func receiptMustContainRequestedOperationAndReport() async {
         let health = HelperHealthModel { throw HelperClientError.transportFailure }
         let model = HelperModel(health: health) { _ in

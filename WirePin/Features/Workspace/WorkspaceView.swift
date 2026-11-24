@@ -1,6 +1,44 @@
 import SwiftUI
 import WirePinCore
 
+enum WorkspaceRefreshTarget: Equatable {
+    case interfaces, logs, service
+
+    init?(selection: WorkspaceSelection?) {
+        switch selection {
+        case nil, .interface: self = .interfaces
+        case .logs: self = .logs
+        case .service: self = .service
+        case .about: return nil
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .interfaces: "重新载入接口"
+        case .logs: "重新载入日志"
+        case .service: "重新检测助手"
+        }
+    }
+
+    var help: String { self == .interfaces ? "重新载入接口列表" : title }
+    var accessibilityIdentifier: String {
+        switch self {
+        case .interfaces: "workspace.configurations.refresh"
+        case .logs: "workspace.logs.refresh"
+        case .service: "workspace.service.refresh"
+        }
+    }
+
+    func isBusy(interfaces: Bool, logs: Bool, service: Bool) -> Bool {
+        switch self {
+        case .interfaces: interfaces
+        case .logs: logs
+        case .service: service
+        }
+    }
+}
+
 struct WorkspaceView: View {
     @Binding var selection: WorkspaceSelection?
     var onWindowAttached: @MainActor (NSWindow) -> Void = { _ in }
@@ -42,13 +80,19 @@ struct WorkspaceView: View {
                         .disabled(model.tunnel.operationID != nil || helper.isRunning)
                 }
             }
-            ToolbarItem(placement: .primaryAction) {
-                Button { Task { await configurations.refresh(); await model.refresh() } } label: {
-                    Label("重新载入接口", systemImage: "arrow.clockwise")
+            if let target = WorkspaceRefreshTarget(selection: selection) {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { Task { await refresh(target) } } label: {
+                        Label(target.title, systemImage: "arrow.clockwise")
+                    }
+                    .help(target.help)
+                    .disabled(target.isBusy(
+                        interfaces: configurations.listState == .loading || configurations.isImporting || configurations.isPerformingAction || model.submitting,
+                        logs: LogModel.shared.busy,
+                        service: helper.health.showsCheckProgress || helper.isRunning
+                    ))
+                    .accessibilityIdentifier(target.accessibilityIdentifier)
                 }
-                .help("重新载入接口列表")
-                .disabled(configurations.listState == .loading || configurations.isImporting || configurations.isPerformingAction || model.submitting)
-                .accessibilityIdentifier("workspace.configurations.refresh")
             }
         }
         .task {
@@ -81,6 +125,16 @@ struct WorkspaceView: View {
         .background(WorkspaceWindowConfiguration(onWindowAttached: onWindowAttached) { height in
             if windowChromeHeight != height { windowChromeHeight = height }
         })
+    }
+
+    private func refresh(_ target: WorkspaceRefreshTarget) async {
+        switch target {
+        case .interfaces: await configurations.refresh(); await model.refresh()
+        case .logs: await LogModel.shared.refresh()
+        case .service:
+            await helper.health.recheck()
+            if helper.health.state == .responding { await model.refresh() }
+        }
     }
 
     private var sidebar: some View {
@@ -155,9 +209,7 @@ struct WorkspaceView: View {
         case .service:
             SettingsView(helper: helper, configurations: configurations)
         case .logs:
-            PageScrollView {
-                Text("日志尚不可用").font(.headline)
-            }
+            LogView(openSettings: { selection = .service })
         case .about:
             AboutView()
         }
