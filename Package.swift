@@ -12,7 +12,8 @@ let package = Package(
         .target(name: "WirePinCore", swiftSettings: [.defaultIsolation(nil)]),
         .executableTarget(name: "WirePinHelper", dependencies: ["WirePinCore"], path: "Helper/WirePinHelper", swiftSettings: [.defaultIsolation(nil)]),
         .testTarget(name: "WirePinCoreTests", dependencies: ["WirePinCore"], swiftSettings: [.defaultIsolation(nil)]),
-        .testTarget(name: "WirePinHelperTests", dependencies: ["WirePinHelper", "WirePinCore"], swiftSettings: [.defaultIsolation(nil)])
+        .testTarget(name: "WirePinHelperTests", dependencies: ["WirePinHelper", "WirePinCore"], swiftSettings: [.defaultIsolation(nil)]),
+        .testTarget(name: "WirePinScriptTests", dependencies: ["WirePinCore"], swiftSettings: [.defaultIsolation(nil)])
     ],
     swiftLanguageModes: [.v6]
 )
